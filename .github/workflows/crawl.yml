@@ -1,0 +1,70 @@
+name: crawl
+
+# Triggered every minute by the Cloudflare Worker cron (workflow_dispatch).
+# The schedule below is only a safety net in case the Worker is down
+# (GitHub's own cron cannot run more often than every 5 minutes).
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "*/30 * * * *"
+
+permissions:
+  contents: read
+
+env:
+  QIITA_API_KEY: ${{ secrets.QIITA_API_KEY }}
+  FREE_GEMINI_API_KEY: ${{ secrets.FREE_GEMINI_API_KEY }}
+  GEMINI_KEY_FOR_IMAGE_GENERATION_ONLY: ${{ secrets.GEMINI_KEY_FOR_IMAGE_GENERATION_ONLY }}
+  CLOUDFLARE_GLOBAL_API_KEY: ${{ secrets.CLOUDFLARE_GLOBAL_API_KEY }}
+  CLOUDFLARE_EMAIL: ${{ secrets.CLOUDFLARE_EMAIL }}
+  CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+  # Optional tuning via repository variables (Settings > Secrets and variables > Actions > Variables)
+  MAX_POSTS_PER_DAY: ${{ vars.MAX_POSTS_PER_DAY }}
+  SLOT_HOURS: ${{ vars.SLOT_HOURS }}
+  MIN_SCORE: ${{ vars.MIN_SCORE }}
+  INSTANT_PUBLISH_POINTS: ${{ vars.INSTANT_PUBLISH_POINTS }}
+  DRY_RUN: ${{ vars.DRY_RUN }}
+  QIITA_PRIVATE: ${{ vars.QIITA_PRIVATE }}
+  R2_BUCKET_NAME: ${{ vars.R2_BUCKET_NAME }}
+
+jobs:
+  crawl:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    concurrency:
+      group: crawl
+      cancel-in-progress: false
+    outputs:
+      publish_id: ${{ steps.crawl.outputs.publish_id }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - id: crawl
+        run: node src/main.js crawl
+
+  publish:
+    needs: crawl
+    if: needs.crawl.outputs.publish_id != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    concurrency:
+      group: publish
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: "3.3"
+          bundler-cache: true # installs qiita-markdown for the render check
+      - run: bundle exec node src/main.js publish ${{ needs.crawl.outputs.publish_id }}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: article-${{ needs.crawl.outputs.publish_id }}
+          path: out/
+          if-no-files-found: ignore

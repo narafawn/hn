@@ -1,0 +1,12 @@
+{
+  "name": "hn-qiita",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=22" },
+  "scripts": {
+    "crawl": "node src/main.js crawl",
+    "publish": "node src/main.js publish",
+    "lint-article": "node src/main.js lint",
+    "test": "node --test test/*.test.js"
+  }
+}

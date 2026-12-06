@@ -1,0 +1,166 @@
+// Article generation with the Antigravity agent, image hosting on R2, and Qiita formatting checks.
+import { createHash } from 'node:crypto';
+import { config } from './config.js';
+import { putImage } from './cloudflare.js';
+import { downloadEnvFile, generateImage, runAgent } from './gemini.js';
+import { hnUrl } from './hn.js';
+import { autofix, lint, renderCheck } from './lint.js';
+
+const QIITA_RULES = `
+## Qiita Markdown のルール（厳守。https://github.com/increments/qiita-markdown 準拠）
+- タイトルは本文に書かない。本文の見出しは \`## \` から始め、レベルを飛ばさない（## → ### → ####）。
+- 太字は \`**太字**\`。記号の内側に空白を入れない（\`** 太字 **\` は NG）。
+- 太字の内側の先頭・末尾に括弧や句読点を置かない（\`**「重要」**です\` は描画されない → \`「**重要**」です\` と書く）。
+- 太字の中にインラインコードやリンクを入れない（\`**\\\`code\\\`**\` は NG）。
+- 見出し・表・コードブロック・\`:::note\` の前後には空行を入れる。
+- 表はヘッダー行・区切り行（\`|---|---|\`）・各行の列数を必ず揃える。セル内の \`|\` は \`\\|\` とエスケープ。
+- コードブロックは \`\`\`言語名 で開始し必ず閉じる。ファイル名付きは \`\`\`python:main.py\` の形式。
+- 補足ボックスは \`:::note info\` / \`:::note warn\` / \`:::note alert\` で開始し \`:::\` で閉じる。
+- 図解には Qiita が対応している \`\`\`mermaid コードブロックを積極的に使ってよい（構文エラーに注意）。
+- 数式は \`$...$\` / \`$$...$$\`。脚注は \`[^1]\`。
+- 画像は \`![説明](images/ファイル名.png)\` の相対パスで書く（後で公開 URL に置き換える）。
+- HTML タグ（script/iframe/style）は使わない。
+`;
+
+function articlePrompt(story, extra) {
+  return `あなたは Qiita で毎回トレンド 1 位を取り、1000 いいね・100 万 PV を叩き出す日本のトップテックライターです。
+Hacker News で話題になりつつある次の投稿について、日本のエンジニアに向けた Qiita 記事を日本語で書いてください。
+
+# 元ネタ
+- タイトル: ${story.title}
+- 元記事 URL: ${story.url || '(なし。HN 上のテキスト投稿)'}
+- Hacker News: ${hnUrl(story.id)}
+- HN コメント API（JSON）: https://hn.algolia.com/api/v1/items/${story.id}
+${story.text ? `- 投稿本文(HTML): ${story.text.slice(0, 3000)}` : ''}
+${extra}
+
+# 手順
+1. 元記事を必ず実際に読み、HN のコメント（API の JSON）も読んで、議論の論点・賛否・有益な補足を把握する。
+2. 必要に応じて Google 検索で背景・関連技術・公式ドキュメント・最新情報を調べ、事実を確認する。推測や捏造は禁止。数値・引用は出典があるものだけ使う。
+3. 記事を書き、ファイルに保存する（下記「出力」）。
+4. 保存後、自分で article.md を読み返し、下記ルールに違反していないか・Markdown が崩れていないかを確認して修正する。
+
+# バズる記事の要件
+- タイトル: 32〜60 文字程度。具体的なベネフィット・数字・意外性で「読まずにいられない」ものにする。ただし内容と乖離した釣りタイトルは禁止。
+- 冒頭: 1〜3 行で「なぜ今これを読むべきか」を示し、直後に \`:::note info\` で「この記事でわかること / 3 行まとめ」を置く。
+- 構成例: はじめに → 何が起きたのか → 技術的なポイントの解説（図解・コード・表で噛み砕く） → HN での議論（海外エンジニアの本音、賛否両論を翻訳・要約） → 日本のエンジニアにとっての意味・実務への活かし方 → 実際に試す手順（あれば） → まとめ → 参考リンク。
+- 専門用語は初出で一言説明し、初心者にも上級者にも価値があるようにする。読みやすさのため、1 段落は短く、箇条書き・表・図を適度に使う。
+- 試せるものはコマンドやコード例を載せる（動作が確かなものだけ）。
+- 分量: 本文 6000〜12000 文字程度。
+- 末尾の「参考リンク」に元記事・HN スレッド・調べた出典を必ず載せる。元記事の内容を丸写しせず、引用は短く引用記法 (>) で出典を明記する。
+- 文体: です・ます調。過度な絵文字・煽り表現は控えめに。
+
+# 画像
+- 理解を大きく助ける場合のみ、元記事の画像・グラフを workspace/images/ にダウンロードして使ってよい（直後の行に「出典: [サイト名](URL)」を必ず書く）。
+- データがあれば Python (matplotlib) でグラフを作って workspace/images/ に PNG 保存してもよい。日本語フォントが無い環境では文字化けするので、グラフ内のラベルは英語にする。
+- 画像は 0〜4 枚。1 枚 5MB 以下の png / jpg / gif / webp。
+${QIITA_RULES}
+# 出力（必ずこのファイル名で保存）
+- workspace/article.md : 記事本文（Markdown。タイトルは含めない）
+- workspace/meta.json : {"title": "記事タイトル", "tags": ["タグ1", "タグ2", ...], "images": ["images/xxx.png", ...], "eyecatch_prompt": "記事冒頭に置くアイキャッチ画像を生成するための英語プロンプト（文字を含まない抽象的・象徴的なイラスト）"}
+  - tags は Qiita で人気のある既存タグを 3〜5 個（例: Python, JavaScript, AI, 機械学習, セキュリティ, Linux, Rust, Go, 初心者, 個人開発 など）。空白を含めない。
+  - images には article.md で参照した画像ファイルのパスをすべて列挙する。
+
+最後に、保存したファイルのパス一覧だけを短く返答してください。`;
+}
+
+const MIME = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp', svg: 'image/svg+xml' };
+
+async function fetchOutputs(environmentId) {
+  const md = (await downloadEnvFile(environmentId, 'workspace/article.md')).toString('utf8');
+  let meta = {};
+  try {
+    meta = JSON.parse((await downloadEnvFile(environmentId, 'workspace/meta.json')).toString('utf8'));
+  } catch (e) {
+    console.warn(`meta.json unavailable: ${e.message}`);
+  }
+  return { md, meta };
+}
+
+/** Replace relative image paths with R2 URLs. Unresolvable images are removed. */
+async function hostImages(md, meta, environmentId, storyId) {
+  const refs = new Set([...md.matchAll(/!\[[^\]]*\]\(([^)\s]+)(?:\s+"[^"]*")?\)/g)].map((m) => m[1]).filter((s) => !/^https?:/.test(s)));
+  for (const ref of refs) {
+    const clean = ref.replace(/^\.?\//, '').replace(/^workspace\//, '');
+    const ext = (clean.split('.').pop() || '').toLowerCase();
+    try {
+      if (!MIME[ext]) throw new Error(`unsupported image type ${ext}`);
+      const bytes = await downloadEnvFile(environmentId, `workspace/${clean}`);
+      if (bytes.length > 10 * 1024 * 1024) throw new Error('image too large');
+      const hash = createHash('sha256').update(bytes).digest('hex').slice(0, 12);
+      const url = await putImage(`hn/${storyId}/${hash}.${ext}`, bytes, MIME[ext]);
+      md = md.split(`](${ref}`).join(`](${url}`);
+      console.log(`image ${ref} -> ${url}`);
+    } catch (e) {
+      console.warn(`image ${ref} dropped: ${e.message}`);
+      md = md.replace(new RegExp(`^.*!\\[[^\\]]*\\]\\(${ref.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}[^)]*\\).*\\n?`, 'm'), '');
+    }
+  }
+  return md;
+}
+
+async function addEyecatch(md, meta, storyId) {
+  if (!config.generateEyecatch || !config.imageKey) return md;
+  try {
+    const prompt = `${meta.eyecatch_prompt || `Abstract tech illustration about: ${meta.title}`}. Wide 16:9 blog header illustration, clean modern flat design, vivid but tasteful colors, no text, no letters, no logos, no watermark.`;
+    const img = await generateImage(prompt);
+    if (!img) return md;
+    const ext = img.mimeType.includes('jpeg') ? 'jpg' : 'png';
+    const url = await putImage(`hn/${storyId}/eyecatch.${ext}`, img.bytes, img.mimeType);
+    return `![アイキャッチ](${url})\n\n${md}`;
+  } catch (e) {
+    console.warn(`eyecatch skipped: ${e.message}`);
+    return md;
+  }
+}
+
+function check(md) {
+  const problems = lint(md);
+  const rendered = renderCheck(md);
+  if (rendered) problems.push(...rendered.problems);
+  return problems;
+}
+
+function normalizeTags(tags) {
+  const list = (Array.isArray(tags) ? tags : []).map((t) => String(typeof t === 'object' ? t.name : t).replace(/\s+/g, '').slice(0, 32)).filter(Boolean);
+  const uniq = [...new Set(list)].slice(0, 5);
+  if (!uniq.length) uniq.push('HackerNews');
+  return uniq;
+}
+
+/** Generate a ready-to-post article: { title, body, tags }. */
+export async function generateArticle(story, { extra = '' } = {}) {
+  let run = await runAgent(articlePrompt(story, extra));
+  let out;
+  try {
+    out = await fetchOutputs(run.environmentId);
+  } catch (e) {
+    console.warn(`could not download article (${e.message}); asking the agent to save again`);
+    run = await runAgent('workspace/article.md と workspace/meta.json が見つかりません。指示どおりのパスに保存し直してください。', { environmentId: run.environmentId, previousId: run.id });
+    out = await fetchOutputs(run.environmentId);
+  }
+
+  let md = autofix(out.md);
+  let problems = check(md);
+  for (let round = 0; problems.length && round < config.fixRounds; round++) {
+    console.log(`formatting problems (round ${round + 1}):\n- ${problems.join('\n- ')}`);
+    run = await runAgent(
+      `workspace/article.md を Qiita で表示確認したところ、次の問題が見つかりました。すべて修正して同じパスに上書き保存してください（画像の相対パスはそのままでよい）。\n\n- ${problems.join('\n- ')}\n${QIITA_RULES}`,
+      { environmentId: run.environmentId, previousId: run.id },
+    );
+    out = await fetchOutputs(run.environmentId).catch(() => out);
+    md = autofix(out.md);
+    problems = check(md);
+  }
+
+  md = await hostImages(md, out.meta, run.environmentId, story.id);
+  md = await addEyecatch(md, out.meta, story.id);
+  md = autofix(md);
+  if (!/news\.ycombinator\.com\/item\?id=/.test(md)) md += `\n## 参考リンク\n\n- [Hacker News のスレッド](${hnUrl(story.id)})\n`;
+
+  const final = check(md).filter((p) => !p.includes('本文が短すぎる'));
+  if (final.length) throw new Error(`Article still has formatting problems:\n- ${final.join('\n- ')}`);
+
+  const title = String(out.meta.title || story.title).trim().slice(0, 255);
+  return { title, body: md, tags: normalizeTags(out.meta.tags) };
+}

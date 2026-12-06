@@ -1,0 +1,22 @@
+CREATE TABLE IF NOT EXISTS items (
+  id            INTEGER PRIMARY KEY,           -- HN item id
+  title         TEXT NOT NULL,
+  url           TEXT,
+  by            TEXT,
+  hn_time       INTEGER NOT NULL,              -- HN submission time (unix sec)
+  predicted     REAL,                          -- expected final points (prediction)
+  front_prob    REAL,                          -- probability of reaching the front page
+  probs         TEXT,                          -- JSON of bucket probabilities
+  model         TEXT,                          -- model used for the prediction
+  points        INTEGER,                       -- latest observed points
+  points_at     INTEGER,
+  status        TEXT NOT NULL DEFAULT 'new',   -- new | generating | posted | failed | skipped
+  attempts      INTEGER NOT NULL DEFAULT 0,
+  qiita_id      TEXT,
+  qiita_url     TEXT,
+  posted_at     INTEGER,
+  error         TEXT,
+  created_at    INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_items_status_time ON items(status, hn_time);
+CREATE INDEX IF NOT EXISTS idx_items_posted_at ON items(posted_at);

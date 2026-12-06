@@ -1,0 +1,89 @@
+# hn → Qiita 自動投稿
+
+[Hacker News /newest](https://news.ycombinator.com/newest) を 1 分おきにクローリングして、伸びそうな記事を予測します。points が多い順に 1 日最大 5 件、Qiita 記事を自動で書いて投稿します。
+
+## 構成
+
+```mermaid
+flowchart LR
+  W[Cloudflare Worker<br>cron * * * * *] -- workflow_dispatch --> C[GitHub Actions: crawl]
+  C -- newstories / item --> HN[(HN API)]
+  C -- 予測 --> D[Gemini Decision 1<br>fallback: Gemini 3.5 Flash Lite]
+  C -- 保存・既読管理 --> D1[(Cloudflare D1)]
+  C -- 選ばれた 1 件 --> P[GitHub Actions: publish]
+  P -- 記事作成 --> A[Antigravity Agent]
+  P -- アイキャッチ --> I[Gemini 3.1 Flash Image]
+  P -- 画像 --> KV[(Cloudflare KV / R2)]
+  KV -.配信.- W
+  P -- Qiita Markdown チェック --> R[qiita-markdown gem]
+  P -- 投稿 --> Q[Qiita API]
+```
+
+| 処理 | 内容 |
+|---|---|
+| 起動 | Cloudflare Worker の Cron Trigger（毎分）が `crawl.yml` を `workflow_dispatch` で起動します。GitHub の schedule は最短 5 分間隔なので、30 分おきの schedule は予備です |
+| 予測 | `/newest` の最新 60 件のうち D1 にまだ無いものだけを予測します。予測には `gemini-decision-1` の score 型質問（points 帯 6 段階）と、フロントページに載るかの yes/no 質問を使います。結果は D1 の `items` テーブルに保存するので、同じアイテムを 2 回予測することはありません。失敗したときは `gemini-3.5-flash-lite` で予測します |
+| 選定 | 直近 24 時間の候補について現在の points を取り直し、`score = max(実際の points, 予測 points × 鮮度)` で並べます。投稿枠は JST 7/10/12/18/21 時に 1 件ずつ開き、1 日最大 5 件です。実 points が 400 を超えた記事は枠を待たずに投稿します |
+| 記事作成 | Antigravity Agent が元記事・HN コメント・Google 検索で調べ、`article.md` と `meta.json` を書きます。必要なら元記事の画像や matplotlib のグラフも作ります |
+| 体裁チェック | ① 自動修正（太字の内側の空白、`**「…」**です` のように描画されない太字、H1、見出しの空白など）→ ② Lint（表の列数、コードブロックや `:::note` の閉じ忘れ、見出しレベルの飛び、画像 URL）→ ③ 本物の Qiita レンダラー（`qiita-markdown` gem）で描画し、太字の数・記号の残り・崩れた表を検出します。問題が残っていればエージェントに差し戻します（最大 2 回）。それでも直らない記事は投稿しません |
+| 画像 | エージェントが作った画像とアイキャッチは Cloudflare KV に保存し、Worker の `https://hn-qiita.<subdomain>.workers.dev/i/...` から配信します。R2 を有効にした場合は、変数 `R2_BUCKET_NAME` を設定すると R2 に保存します |
+
+## セットアップ
+
+### 1. GitHub Secrets（Settings → Secrets and variables → Actions → Secrets）
+
+| Name | 値 |
+|---|---|
+| `QIITA_API_KEY` | Qiita のアクセストークン（`write_qiita` スコープ） |
+| `FREE_GEMINI_API_KEY` | Gemini API キー（予測と Antigravity に使用） |
+| `GEMINI_KEY_FOR_IMAGE_GENERATION_ONLY` | 画像生成用の Gemini API キー |
+| `CLOUDFLARE_GLOBAL_API_KEY` | Cloudflare Global API Key |
+| `CLOUDFLARE_EMAIL` | Cloudflare アカウントのメールアドレス |
+| `GH_DISPATCH_TOKEN` | Worker が workflow を起動するための GitHub fine-grained PAT（このリポジトリのみ、**Actions: Read and write**） |
+
+### 2. デフォルトブランチ
+
+`workflow_dispatch` はデフォルトブランチ（`main`）にあるワークフローだけを起動できます。このブランチを `main` にマージしてください。
+
+### 3. `setup` ワークフローを手動実行
+
+Actions → setup → Run workflow を実行すると、次の処理が走ります。
+
+- D1 `hn-qiita` と KV `hn-qiita-images` を作成し、スキーマを適用します
+- Worker `hn-qiita` をデプロイし、毎分の cron を登録します
+- `GH_DISPATCH_TOKEN` を Worker の secret に登録します
+
+以上で、毎分クロールが動き始めます。
+
+### 任意の設定（Variables）
+
+| Name | 既定値 | 説明 |
+|---|---|---|
+| `MAX_POSTS_PER_DAY` | `5` | 1 日の最大投稿数（JST） |
+| `SLOT_HOURS` | `7,10,12,18,21` | 投稿枠が開く時刻（JST） |
+| `MIN_SCORE` | `80` | 投稿する最低スコア |
+| `INSTANT_PUBLISH_POINTS` | `400` | この points を超えたら枠を待たずに投稿 |
+| `DRY_RUN` | `false` | `true` にすると Qiita に投稿せず、記事を Artifact に保存するだけ |
+| `QIITA_PRIVATE` | `false` | 限定共有で投稿 |
+| `R2_BUCKET_NAME` | （空） | R2 を使う場合のバケット名 |
+
+## ローカル実行
+
+```bash
+node src/main.js crawl
+DRY_RUN=1 node src/main.js publish <HN item id>
+node src/main.js lint article.md
+npm test
+```
+
+体裁チェックの描画確認には Ruby と `qiita-markdown` gem を使います（`bundle install`）。
+
+## 無料枠の目安
+
+| モデル | 用途 | 使用量の目安 / 無料枠 |
+|---|---|---|
+| Gemini Decision 1 | 予測 | 新着 1〜3 件/分 → 約 2,000〜4,000 RPD / 10K RPD |
+| Antigravity | 記事作成 | 1 記事あたり 1〜3 リクエスト → 最大 15 RPD / 100 RPD |
+| Gemini 3.5 Flash Lite | 予測のフォールバック | 失敗時のみ |
+
+リポジトリが public なら、GitHub Actions の実行時間は無料です。private にすると毎分の実行で無料枠をすぐに使い切るので注意してください。
