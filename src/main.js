@@ -17,6 +17,8 @@ import { publishNote } from './note.js';
 import { autofix, lint, renderCheck } from './lint.js';
 import { guardPost } from './guard.js';
 import { scoreOf } from './score.js';
+import { generateVideo } from './video.js';
+import { setThumbnail, uploadVideo, videoStatus } from './youtube.js';
 
 const now = () => Math.floor(Date.now() / 1000);
 
@@ -101,11 +103,12 @@ async function crawlSteps(stats) {
   await attachPendingEyecatches().catch((e) => console.warn(`eyecatch attach: ${e.message}`));
 
   // 5. choose what to publish
-  const picked = await select();
+  const { article: picked, video } = await select();
   stats.selected_id = picked?.id ?? null;
   stats.platform = picked?.platform ?? null;
   output('publish_id', picked?.id || '');
   output('platform', picked?.platform || '');
+  output('video_id', video?.id || '');
 }
 
 async function recordFinalPoints() {
@@ -162,19 +165,20 @@ async function select() {
   const t = now();
   // Recover items stuck in "generating" (cancelled jobs etc.)
   await sql("UPDATE items SET status='failed', attempts=99, error='stale generating (job died; not retried automatically to avoid a double post)' WHERE status='generating' AND points_at < ?", [t - 90 * 60]);
-
-  // One article at a time: the publish jobs run one by one anyway, and GitHub cancels a queued
-  // job when a newer one is queued, which would leave the claimed story stuck.
-  const busy = await sql("SELECT id, platform FROM items WHERE status='generating' LIMIT 1");
-  if (busy.length) return console.log(`article ${busy[0].id} (${busy[0].platform}) is still being written; not selecting another`);
+  await sql("UPDATE videos SET status='failed', error='stale generating (job died; not retried automatically to avoid a double upload)' WHERE status='generating' AND claimed_at < ?", [t - (config.videoTimeoutMin + 60) * 60]).catch(() => {});
 
   const hour = jstHour();
   const [from, to] = config.activeHours;
-  if (hour < from || hour >= to) return console.log(`outside posting hours ${from}-${to} JST`);
-  const platforms = await openPlatforms(jstDayStart());
-  if (!platforms.length) return;
+  if (hour < from || hour >= to) return console.log(`outside posting hours ${from}-${to} JST`), {};
 
-  // Candidates: the HN front page (stories rising now, whatever was predicted) + the best predictions.
+  const scored = await candidates(t);
+  const article = await pickArticle(scored, t);
+  const video = config.youtubeOauth ? await pickVideo(scored, t).catch((e) => (console.warn(`video selection: ${e.message}`), null)) : null;
+  return { article, video };
+}
+
+/** Live-scored stories: the HN front page (rising now, whatever was predicted) + the best predictions. */
+async function candidates(t) {
   const top = await topIds(config.watchTop).catch((e) => (console.warn(`topstories: ${e.message}`), []));
   const predictedRows = await sql(`SELECT id FROM items WHERE status IN ('new','failed') AND attempts < ? AND hn_time >= ?
                                    ORDER BY COALESCE(predicted,0) DESC LIMIT 30`, [config.maxAttempts, t - config.candidateWindowHours * 3600]);
@@ -184,11 +188,6 @@ async function select() {
     const part = ids.slice(i, i + 90);
     for (const r of await sql(`SELECT * FROM items WHERE id IN (${part.map(() => '?').join(',')})`, part)) rowsById.set(r.id, r);
   }
-
-  // Same news already published (or being written) on any platform -> skip.
-  const done = new Set((await sql("SELECT url FROM items WHERE status IN ('posted','generating') AND url IS NOT NULL AND hn_time >= ?", [t - 14 * 86400]))
-    .map((r) => urlKey(r.url)).filter(Boolean));
-
   const live = await pool(ids, 10, (id) => item(id));
   const scored = [];
   const snapshot = new Date().getUTCMinutes() % 10 === 0; // write points to D1 every 10 min (D1 write quota)
@@ -205,27 +204,59 @@ async function select() {
       await sql("UPDATE items SET status='new' WHERE id=? AND status='skipped'", [id]);
       r.status = 'new';
     }
-    if (!['new', 'failed'].includes(r.status) || r.attempts >= config.maxAttempts) return;
-    if (done.has(urlKey(r.url || s.url))) return;
     const ageH = (t - s.time) / 3600;
     const score = scoreOf({ points: s.score || 0, comments: s.descendants || 0, ageH, predicted: r.predicted || 0 });
-    scored.push({ ...r, points: s.score || 0, comments: s.descendants || 0, ageH, score });
-    if (snapshot) await sql("UPDATE items SET points=?, points_at=? WHERE id=? AND status IN ('new','failed')", [s.score || 0, t, id]);
+    scored.push({ ...r, url: r.url || s.url || null, points: s.score || 0, comments: s.descendants || 0, ageH, score });
+    if (snapshot && ['new', 'failed'].includes(r.status)) await sql("UPDATE items SET points=?, points_at=? WHERE id=? AND status IN ('new','failed')", [s.score || 0, t, id]);
   });
   scored.sort((a, b) => b.score - a.score);
-  console.table(scored.slice(0, 10).map((r) => ({ id: r.id, score: Math.round(r.score), points: r.points, comments: r.comments, ageH: r.ageH.toFixed(1), predicted: Math.round(r.predicted || 0), title: r.title.slice(0, 50) })));
+  console.table(scored.slice(0, 10).map((r) => ({ id: r.id, score: Math.round(r.score), points: r.points, comments: r.comments, ageH: r.ageH.toFixed(1), status: r.status, title: r.title.slice(0, 50) })));
+  return scored;
+}
 
-  const best = scored[0];
-  if (!best || best.score < config.minScore) return console.log('no candidate above MIN_SCORE');
+async function pickArticle(scored, t) {
+  // One article at a time: the publish jobs run one by one anyway, and GitHub cancels a queued
+  // job when a newer one is queued, which would leave the claimed story stuck.
+  const busy = await sql("SELECT id, platform FROM items WHERE status='generating' LIMIT 1");
+  if (busy.length) return console.log(`article ${busy[0].id} (${busy[0].platform}) is still being written; not selecting another`), null;
+  const platforms = await openPlatforms(jstDayStart());
+  if (!platforms.length) return null;
+
+  // Same news already published (or being written) on any platform -> skip.
+  const done = new Set((await sql("SELECT url FROM items WHERE status IN ('posted','generating') AND url IS NOT NULL AND hn_time >= ?", [t - 14 * 86400]))
+    .map((r) => urlKey(r.url)).filter(Boolean));
+  const best = scored.find((r) => ['new', 'failed'].includes(r.status) && r.attempts < config.maxAttempts && !done.has(urlKey(r.url)));
+  if (!best || best.score < config.minScore) return console.log('article: no candidate above MIN_SCORE'), null;
   const target = platforms[0];
 
   // One story -> one platform: the claim makes sure it is never written for the other one.
   const claimed = await sql("UPDATE items SET status='generating', platform=?, attempts=attempts+1, points_at=? WHERE id=? AND status IN ('new','failed') RETURNING id",
     [target.platform, t, best.id]);
-  if (!claimed.length) return;
+  if (!claimed.length) return null;
   console.log(`selected ${best.id} for ${target.platform} (score ${Math.round(best.score)}, points ${best.points}) "${best.title}"`);
   summary(`Selected [${best.title}](https://news.ycombinator.com/item?id=${best.id}) for ${target.platform}, score=${Math.round(best.score)}`);
   return { id: best.id, platform: target.platform };
+}
+
+/** YouTube: only the most important stories, at most YOUTUBE_MAX_PER_DAY, one video at a time. */
+async function pickVideo(scored, t) {
+  const busy = await sql("SELECT id FROM videos WHERE status='generating' LIMIT 1");
+  if (busy.length) return console.log(`video ${busy[0].id} is still being made`), null;
+  const [{ n } = { n: 0 }] = await sql("SELECT COUNT(*) AS n FROM videos WHERE status='posted' AND posted_at >= ?", [jstDayStart()]);
+  if (n >= config.youtubeMaxPerDay) return console.log(`video: daily limit reached (${n}/${config.youtubeMaxPerDay})`), null;
+  const [{ last } = {}] = await sql("SELECT MAX(posted_at) AS last FROM videos WHERE status='posted'");
+  if (last && t - last < config.youtubeGapMin * 60) return null;
+
+  const tried = new Set((await sql('SELECT id FROM videos')).map((r) => r.id));
+  const doneUrls = new Set((await sql('SELECT url FROM videos WHERE url IS NOT NULL AND claimed_at >= ?', [t - 14 * 86400])).map((r) => urlKey(r.url)).filter(Boolean));
+  const best = scored.find((r) => !tried.has(r.id) && !doneUrls.has(urlKey(r.url)));
+  if (!best || best.score < config.youtubeMinScore) return null;
+  const claimed = await sql(`INSERT INTO videos (id, title, url, status, attempts, score, claimed_at) VALUES (?,?,?,'generating',1,?,?)
+                             ON CONFLICT(id) DO NOTHING RETURNING id`, [best.id, best.title, best.url, best.score, t]);
+  if (!claimed.length) return null;
+  console.log(`selected ${best.id} for YouTube (score ${Math.round(best.score)}) "${best.title}"`);
+  summary(`Selected [${best.title}](https://news.ycombinator.com/item?id=${best.id}) for YouTube, score=${Math.round(best.score)}`);
+  return { id: best.id };
 }
 
 async function attachPendingEyecatches() {
@@ -309,6 +340,47 @@ async function publish(id, platform = 'qiita') {
   }
 }
 
+async function publishVideo(id) {
+  if (!id) throw new Error('usage: video <hn id>');
+  const [row] = await sql('SELECT status FROM videos WHERE id=?', [id]);
+  if (row?.status === 'posted') throw new Error(`${id} is already on YouTube`);
+  const story = await item(id);
+  let posting = false;
+  try {
+    if (!config.dryRun) await guardPost('youtube', id); // before spending hours of agent time
+    const v = await generateVideo(story);
+    mkdirSync('out', { recursive: true });
+    writeFileSync(`out/${id}-youtube.json`, JSON.stringify({ title: v.title, description: v.description, tags: v.tags }, null, 2));
+    if (v.thumbnail) writeFileSync(`out/${id}-thumbnail.png`, v.thumbnail);
+    writeFileSync(`out/${id}-video.mp4`, v.video);
+    if (config.dryRun) {
+      console.log('DRY_RUN: not uploading');
+      await sql('DELETE FROM videos WHERE id=?', [id]);
+      return;
+    }
+    await guardPost('youtube', id);
+    posting = true;
+    const up = await uploadVideo(v.video, v);
+    await recordPosted("UPDATE videos SET status='posted', video_id=?, video_url=?, privacy=?, posted_at=?, error=NULL WHERE id=?", [up.id, up.url, up.privacy, now(), id]);
+    console.log(`uploaded to YouTube: ${up.url} (${up.privacy})`);
+    summary(`YouTube: [${v.title}](${up.url})`);
+    if (v.thumbnail) await setThumbnail(up.id, v.thumbnail).catch((e) => console.warn(`thumbnail not set: ${e.message.slice(0, 300)}`));
+    // Uploads from an unverified API project are locked to private by YouTube.
+    await new Promise((r) => setTimeout(r, 15_000));
+    const st = await videoStatus(up.id).catch(() => null);
+    if (st && st.status.privacyStatus !== config.youtubePrivacy) {
+      const msg = `YouTube set the video to ${st.status.privacyStatus} (requested ${config.youtubePrivacy}); uploads from an unverified Google Cloud project are locked to private until the project passes YouTube's API audit`;
+      console.warn(msg);
+      await sql('UPDATE videos SET privacy=?, error=? WHERE id=?', [st.status.privacyStatus, msg, id]);
+    }
+  } catch (e) {
+    const msg = String(e.message).slice(0, 2000);
+    if (e.guard && !e.duplicate) await sql('DELETE FROM videos WHERE id=? AND status=?', [id, 'generating']).catch(() => {}); // limit: try another day
+    else await sql(`UPDATE videos SET status=?, error=? WHERE id=?`, [e.duplicate ? 'posted' : 'failed', posting ? `${msg} (may be uploaded anyway; not retried)` : msg, id]).catch(() => {});
+    throw e;
+  }
+}
+
 function lintFile(file, platform = 'qiita') {
   const md = autofix(readFileSync(file, 'utf8'), platform);
   writeFileSync(file, md);
@@ -324,9 +396,9 @@ async function setupCmd() {
 }
 
 const [cmd, arg, arg2] = process.argv.slice(2);
-const commands = { crawl, setup: setupCmd, publish: () => publish(Number(arg), arg2 || 'qiita'), lint: () => lintFile(arg, arg2 || 'qiita') };
+const commands = { crawl, setup: setupCmd, publish: () => publish(Number(arg), arg2 || 'qiita'), video: () => publishVideo(Number(arg)), lint: () => lintFile(arg, arg2 || 'qiita') };
 if (!commands[cmd]) {
-  console.error('usage: node src/main.js crawl | publish <id> [qiita|zenn|note] | lint <file> [qiita|zenn|note] | setup');
+  console.error('usage: node src/main.js crawl | publish <id> [qiita|zenn|note] | video <id> | lint <file> [qiita|zenn|note] | setup');
   process.exit(2);
 }
 await commands[cmd]();

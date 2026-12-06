@@ -18,6 +18,7 @@ env:
   GEMINI_KEY_FOR_IMAGE_GENERATION_ONLY: ${{ secrets.GEMINI_KEY_FOR_IMAGE_GENERATION_ONLY }}
   CLOUDFLARE_GLOBAL_API_KEY: ${{ secrets.CLOUDFLARE_GLOBAL_API_KEY }}
   CLOUDFLARE_EMAIL: ${{ secrets.CLOUDFLARE_EMAIL }}
+  YOUTUBE_OAUTH_JSON: ${{ secrets.YOUTUBE_OAUTH_JSON }}
   CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
   # Optional tuning via repository variables (Settings > Secrets and variables > Actions > Variables)
   MAX_POSTS_PER_DAY: ${{ vars.MAX_POSTS_PER_DAY }}
@@ -28,6 +29,13 @@ env:
   EARLY_MAX_AGE_H: ${{ vars.EARLY_MAX_AGE_H }}
   EARLY_COMMENTS: ${{ vars.EARLY_COMMENTS }}
   EARLY_POINTS: ${{ vars.EARLY_POINTS }}
+  YOUTUBE_MAX_PER_DAY: ${{ vars.YOUTUBE_MAX_PER_DAY }}
+  YOUTUBE_MIN_SCORE: ${{ vars.YOUTUBE_MIN_SCORE }}
+  YOUTUBE_GAP_MIN: ${{ vars.YOUTUBE_GAP_MIN }}
+  YOUTUBE_PRIVACY: ${{ vars.YOUTUBE_PRIVACY }}
+  YOUTUBE_FORMAT: ${{ vars.YOUTUBE_FORMAT }}
+  TTS_MODEL: ${{ vars.TTS_MODEL }}
+  TTS_VOICE: ${{ vars.TTS_VOICE }}
   WATCH_TOP: ${{ vars.WATCH_TOP }}
   DRY_RUN: ${{ vars.DRY_RUN }}
   QIITA_PRIVATE: ${{ vars.QIITA_PRIVATE }}
@@ -53,6 +61,7 @@ jobs:
     outputs:
       publish_id: ${{ steps.crawl.outputs.publish_id }}
       platform: ${{ steps.crawl.outputs.platform }}
+      video_id: ${{ steps.crawl.outputs.video_id }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
@@ -88,5 +97,30 @@ jobs:
         if: always()
         with:
           name: article-${{ needs.crawl.outputs.publish_id }}
+          path: out/
+          if-no-files-found: ignore
+
+  video:
+    needs: crawl
+    if: needs.crawl.outputs.video_id != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    concurrency:
+      group: video
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci --omit=dev --no-audit --no-fund
+      - name: ffprobe (checks the finished video)
+        run: command -v ffprobe || (sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg)
+      - run: node src/main.js video ${{ needs.crawl.outputs.video_id }}
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: video-${{ needs.crawl.outputs.video_id }}
           path: out/
           if-no-files-found: ignore

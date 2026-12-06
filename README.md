@@ -57,6 +57,7 @@ flowchart LR
 | `CLOUDFLARE_GLOBAL_API_KEY` | Cloudflare Global API Key |
 | `CLOUDFLARE_EMAIL` | Cloudflare アカウントのメールアドレス |
 | `NOTE_SESSION_V5` | note.com にログインしたブラウザの cookie `_note_session_v5` の値（未設定なら note には投稿しない） |
+| `YOUTUBE_OAUTH_JSON` | YouTube にアップロードする OAuth 情報（`client_id`・`client_secret`・`refresh_token` を含む JSON をそのまま。未設定なら動画は作らない） |
 | `GH_DISPATCH_TOKEN` | Worker が workflow を起動するための GitHub fine-grained PAT（このリポジトリのみ、**Actions: Read and write**） |
 
 ### 2. Zenn の連携
@@ -139,6 +140,26 @@ npm test
 | Gemini 3.1 Flash Lite Image（Batch） | アイキャッチ | 1 日最大 15 枚（Batch API で約半額） |
 
 リポジトリが public なら、GitHub Actions の実行時間は無料です。private にすると毎分の実行で無料枠をすぐに使い切るので注意してください。
+
+## YouTube 動画
+
+もっとも重要な item（score 600 以上、HN の 1 日の上位 5 件ほど）だけを、1 日最大 2 件まで動画にします。記事（Qiita・Zenn・note）とは別枠なので、同じ item が記事と動画の両方になることがあります。
+
+- Antigravity Agent が自分のサンドボックスで、元記事と HN のコメントを調べて台本を書きます。ナレーションは Gemini TTS（`gemini-3.8-flash-tts`、声は `Kore`）で作り、スライドと字幕を ffmpeg で結合して MP4 とサムネイルを作ります。
+- できた動画は、Actions 上で ffprobe を使って解像度・長さ・音声トラックを確認します。問題があれば 1 回だけ Agent に直させます。
+- 誤投稿防止のため、アップロード前に YouTube のチャンネルで今日の本数と重複（説明文の HN リンク）を確認します。アップロードは自動ではリトライしません。
+- 動画は 1 本ずつ作り、4 時間以上あけます。投稿時間帯は記事と同じです。
+
+| Variables | 既定値 | 内容 |
+|---|---|---|
+| `YOUTUBE_MAX_PER_DAY` | `2` | 1 日の最大本数 |
+| `YOUTUBE_MIN_SCORE` | `600` | 動画にする最低スコア |
+| `YOUTUBE_GAP_MIN` | `240` | 動画どうしの最短間隔（分） |
+| `YOUTUBE_PRIVACY` | `public` | `public`・`unlisted`・`private` |
+| `YOUTUBE_FORMAT` | `landscape` | `landscape`（16:9・2〜4 分）か `shorts`（9:16・60 秒未満） |
+| `TTS_MODEL` / `TTS_VOICE` | `gemini-3.8-flash-tts` / `Kore` | ナレーションのモデルと声 |
+
+注意: YouTube の API 審査（audit）を通っていない Google Cloud プロジェクトから API でアップロードした動画は、YouTube によって非公開にロックされることがあります。その場合はステータスページに「投稿済み（非公開）」と出るので、YouTube Studio で公開するか、プロジェクトの審査を申請してください。API の割り当ては 1 日 10,000 ユニットで、アップロード 1 本に約 1,600 ユニット使います。
 
 ## note についての注意
 

@@ -134,7 +134,7 @@ export async function getImageBatch(name) {
  * Run an Antigravity agent interaction in the background and poll until it finishes.
  * Pass environmentId / previousId to continue in the same sandbox / conversation.
  */
-export async function runAgent(text, { environmentId, previousId } = {}) {
+export async function runAgent(text, { environmentId, previousId, timeoutMin = config.agentTimeoutMin } = {}) {
   const body = {
     agent: config.agent,
     input: [{ type: 'text', text }],
@@ -149,7 +149,7 @@ export async function runAgent(text, { environmentId, previousId } = {}) {
   const keys = [key];
   let it = created.body;
   pinned.set(it.id, key);
-  const deadline = Date.now() + config.agentTimeoutMin * 60_000;
+  const deadline = Date.now() + timeoutMin * 60_000;
   while (it.status === 'in_progress' || it.status === 'queued') {
     if (Date.now() > deadline) {
       await call(`/interactions/${it.id}:cancel`, {}, { keys }).catch(() => {});
@@ -166,8 +166,13 @@ export async function runAgent(text, { environmentId, previousId } = {}) {
     id: it.id,
     status: it.status,
     environmentId: envId,
-    text: it.output_text ?? '',
+    text: it.output_text ?? lastModelText(it),
   };
+}
+
+function lastModelText(it) {
+  const out = (it.steps || []).filter((s) => s.type === 'model_output').pop();
+  return (out?.content || []).map((c) => c.text || '').join('');
 }
 
 /** Download a file from an agent environment (path relative to the sandbox root, e.g. workspace/article.md). */

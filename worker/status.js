@@ -13,7 +13,7 @@ const ago = (ts, now) => {
   return `${Math.round(s / 86400)}日前`;
 };
 const fmt = (n, d = 0) => (n === null || n === undefined || Number.isNaN(n) ? '-' : Number(n).toLocaleString('ja-JP', { maximumFractionDigits: d, minimumFractionDigits: d }));
-const PLATFORM_NAME = { qiita: 'Qiita', zenn: 'Zenn', note: 'note' };
+const PLATFORM_NAME = { qiita: 'Qiita', zenn: 'Zenn', note: 'note', youtube: 'YouTube' };
 
 // ------------------------------------------------------------------ data
 async function load(env, now) {
@@ -23,7 +23,7 @@ async function load(env, now) {
     const j = (now + 9 * H) * 1000;
     return Math.floor((j - (j % 86400000)) / 1000) - 9 * H;
   })();
-  const [runs, lastRuns, dispatch, itemStats, recent, posts, today, accuracy, lastErrorRun] = await Promise.all([
+  const [runs, lastRuns, dispatch, itemStats, recent, articlePosts, today, accuracy, lastErrorRun, videos] = await Promise.all([
     q('SELECT started_at, ok, fetched, predicted, predict_failed, fallback_used, fetch_failed FROM runs WHERE started_at >= ? ORDER BY started_at', now - 24 * H),
     q('SELECT * FROM runs ORDER BY started_at DESC LIMIT 60'),
     db.prepare("SELECT value, updated_at FROM meta WHERE key='dispatch'").first(),
@@ -33,12 +33,16 @@ async function load(env, now) {
     q("SELECT COALESCE(platform,'qiita') p, COUNT(*) n FROM items WHERE status='posted' AND posted_at >= ? GROUP BY 1", dayStart),
     q('SELECT id, title, predicted, final_points, model FROM items WHERE final_points IS NOT NULL AND hn_time >= ? ORDER BY hn_time DESC LIMIT 3000', now - 14 * 86400),
     db.prepare('SELECT started_at, error FROM runs WHERE ok = 0 AND error IS NOT NULL ORDER BY started_at DESC LIMIT 1').first(),
+    // The videos table exists once "setup" ran after the YouTube feature was added.
+    q("SELECT id, title, status, 'youtube' AS platform, video_url AS post_url, posted_at, claimed_at AS points_at, error, privacy FROM videos ORDER BY COALESCE(posted_at, claimed_at) DESC LIMIT 15").catch(() => []),
   ]);
+  const posts = [...articlePosts, ...videos].sort((a, b) => (b.posted_at || b.points_at || 0) - (a.posted_at || a.points_at || 0));
+  const videosToday = videos.filter((v) => v.status === 'posted' && v.posted_at >= dayStart).length;
   let dispatchInfo = null;
   try {
     dispatchInfo = dispatch ? { ...JSON.parse(dispatch.value), at: dispatch.updated_at } : null;
   } catch { /* ignore */ }
-  return { runs, lastRuns, dispatch: dispatchInfo, itemStats, recent, posts, today, accuracy, lastErrorRun, dayStart };
+  return { runs, lastRuns, dispatch: dispatchInfo, itemStats, recent, posts, today, accuracy, lastErrorRun, dayStart, videosToday };
 }
 
 async function githubRuns(env) {
@@ -243,12 +247,13 @@ export async function statusPage(env, { maxPerDay = 5 } = {}) {
     ['24時間でダウンロードした item', fmt(fetched24), `新着の詳細を取得した件数`],
     ['24時間で予測した item', fmt(predicted24), `失敗 ${fmt(d.runs.reduce((a, r) => a + (r.predict_failed || 0), 0))} 件`],
     ...['qiita', 'zenn', 'note'].map((p) => [`今日の投稿（${PLATFORM_NAME[p]}）`, `${fmt(todayMap[p] || 0)} / ${maxPerDay}`, 'JST 0時リセット']),
+    ['今日の動画（YouTube）', `${fmt(d.videosToday || 0)} / 2`, 'もっとも重要な item だけ'],
   ];
 
   const postRows = d.posts.map((p) => {
     const url = p.post_url || p.qiita_url;
     const s = p.status === 'posted' ? 'good' : p.status === 'failed' ? 'critical' : 'warning';
-    const label = p.status === 'posted' ? '投稿済み' : p.status === 'failed' ? '失敗' : '作成中';
+    const label = p.status === 'posted' ? (p.privacy && p.privacy !== 'public' ? `投稿済み（${p.privacy === 'private' ? '非公開' : '限定公開'}）` : '投稿済み') : p.status === 'failed' ? '失敗' : '作成中';
     const link = url && /^https:\/\//.test(url) ? `<a href="${esc(url)}" target="_blank" rel="noopener">${esc(p.title)}</a>` : esc(p.title);
     return `<tr><td>${badge(s, label)}</td><td>${esc(PLATFORM_NAME[p.platform] || p.platform || '-')}</td><td>${link}<div class="sub"><a href="https://news.ycombinator.com/item?id=${p.id}" target="_blank" rel="noopener">HN</a>${p.error ? `・<span class="err">${esc(p.error.slice(0, 300))}</span>` : ''}</div></td><td class="num">${jst(p.posted_at || p.points_at)}</td></tr>`;
   }).join('') || '<tr><td colspan="4" class="empty">まだ投稿はありません</td></tr>';
@@ -327,7 +332,7 @@ pre{white-space:pre-wrap;word-break:break-all;font-size:12px;color:var(--text-se
   ${acc.length ? `<div class="grid-2" style="align-items:start">${scatter(acc)}<div>${accuracyTable(acc)}<p class="sub">投稿先の選定では予測の「順位」を使うので、順位相関が 0 より十分大きければ役に立っています。点にマウスを乗せるとタイトルが出ます。</p></div></div>` : '<p class="empty">投稿から24時間たった item がまだありません（24時間後から表示されます）</p>'}
 </section>
 
-<section class="card"><h2>投稿した記事</h2><table><thead><tr><th>状態</th><th>投稿先</th><th>記事</th><th class="num">日時(JST)</th></tr></thead><tbody>${postRows}</tbody></table></section>
+<section class="card"><h2>投稿した記事・動画</h2><table><thead><tr><th>状態</th><th>投稿先</th><th>記事</th><th class="num">日時(JST)</th></tr></thead><tbody>${postRows}</tbody></table></section>
 
 <section class="card"><h2>最近の item（予測と points）</h2><table><thead><tr><th class="num">投稿(JST)</th><th>タイトル</th><th class="num">予測</th><th class="num">トップ掲載確率</th><th class="num">現在の points</th><th class="num">24h後</th><th>状態</th></tr></thead><tbody>${itemRows}</tbody></table>
   <p class="sub">「現在の points」は候補として再取得したときの値です。</p></section>

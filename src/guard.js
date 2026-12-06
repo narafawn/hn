@@ -6,8 +6,9 @@ import { config, jstDayStart } from './config.js';
 import { qiitaRecentItems } from './qiita.js';
 import { zennPosted } from './zenn.js';
 import { noteRecentNotes } from './note.js';
+import { recentUploads } from './youtube.js';
 
-export const DAILY_MAX = () => ({ qiita: config.maxPostsPerDay, zenn: config.zennMaxPostsPerDay, note: config.noteMaxPostsPerDay });
+export const DAILY_MAX = () => ({ qiita: config.maxPostsPerDay, zenn: config.zennMaxPostsPerDay, note: config.noteMaxPostsPerDay, youtube: config.youtubeMaxPerDay });
 
 export class GuardError extends Error {
   constructor(message, { duplicate = false } = {}) {
@@ -39,6 +40,12 @@ export async function guardPost(platform, storyId) {
     const notes = await noteRecentNotes();
     // Every note published today counts (the list does not show the body), so this is conservative.
     today = notes.filter((n) => Date.parse(n.publishAt) >= dayStart).length;
+  } else if (platform === 'youtube') {
+    const uploads = await recentUploads();
+    const dup = uploads.find((v) => linksTo(v.description, storyId));
+    if (dup) throw new GuardError(`already on YouTube: https://www.youtube.com/watch?v=${dup.videoId}`, { duplicate: true });
+    // Only this pipeline's videos (their description links to an HN thread) count.
+    today = uploads.filter((v) => Date.parse(v.publishedAt) >= dayStart && /news\.ycombinator\.com\/item\?id=\d+/.test(v.description)).length;
   } else {
     throw new GuardError(`unknown platform ${platform}`);
   }

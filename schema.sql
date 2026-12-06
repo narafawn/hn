@@ -46,3 +46,18 @@ CREATE TABLE IF NOT EXISTS runs (                    -- one row per crawl run (s
 CREATE INDEX IF NOT EXISTS idx_runs_started ON runs(started_at);
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT, updated_at INTEGER);
 CREATE INDEX IF NOT EXISTS idx_items_final ON items(final_points, hn_time)
+CREATE TABLE IF NOT EXISTS videos (                  -- YouTube videos (independent of the article platforms)
+  id          INTEGER PRIMARY KEY,                   -- HN item id
+  title       TEXT NOT NULL,
+  url         TEXT,
+  status      TEXT NOT NULL,                         -- generating | posted | failed
+  attempts    INTEGER NOT NULL DEFAULT 0,
+  video_id    TEXT,
+  video_url   TEXT,
+  privacy     TEXT,                                  -- privacy status YouTube reports after the upload
+  score       REAL,
+  claimed_at  INTEGER,
+  posted_at   INTEGER,
+  error       TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_videos_posted ON videos(posted_at);

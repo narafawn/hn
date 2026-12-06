@@ -14,9 +14,21 @@ export const config = {
   geminiKeys: (env.FREE_GEMINI_API_KEY || '').split(/[\s,]+/).filter(Boolean),
   get geminiKey() { return this.geminiKeys[0]; },
   imageKey: env.GEMINI_KEY_FOR_IMAGE_GENERATION_ONLY,
+  youtubeOauth: env.YOUTUBE_OAUTH_JSON, // {client_id, client_secret, refresh_token, token_uri}
   cfEmail: env.CLOUDFLARE_EMAIL,
   cfKey: env.CLOUDFLARE_GLOBAL_API_KEY,
   cfAccountId: env.CLOUDFLARE_ACCOUNT_ID || '',
+
+  // --- YouTube (videos made by the Antigravity agent; only the most important stories) -------
+  youtubeMaxPerDay: num(env.YOUTUBE_MAX_PER_DAY, 2),
+  youtubeMinScore: num(env.YOUTUBE_MIN_SCORE, 600),     // ~ the top 5 HN stories of a day
+  youtubeGapMin: num(env.YOUTUBE_GAP_MIN, 240),
+  youtubePrivacy: env.YOUTUBE_PRIVACY || 'public',      // public | unlisted | private
+  youtubeFormat: env.YOUTUBE_FORMAT || 'landscape',     // landscape (16:9, 2-4 min) | shorts (9:16, <60 s)
+  youtubeCategory: env.YOUTUBE_CATEGORY || '28',        // Science & Technology
+  ttsModel: env.TTS_MODEL || 'gemini-3.8-flash-tts',
+  ttsVoice: env.TTS_VOICE || 'Kore',
+  videoTimeoutMin: num(env.VIDEO_TIMEOUT_MIN, 60),
 
   // --- cloudflare resources ----------------------------------------------
   d1Name: env.D1_DATABASE_NAME || 'hn-qiita',
