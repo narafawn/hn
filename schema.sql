@@ -24,3 +24,25 @@ CREATE INDEX IF NOT EXISTS idx_items_posted_at ON items(posted_at);
 ALTER TABLE items ADD COLUMN eyecatch_batch TEXT;
 ALTER TABLE items ADD COLUMN platform TEXT;      -- qiita | zenn (the one platform this story is published to)
 ALTER TABLE items ADD COLUMN post_url TEXT;
+ALTER TABLE items ADD COLUMN final_points INTEGER;   -- points ~24h after submission (prediction accuracy)
+ALTER TABLE items ADD COLUMN final_at INTEGER;
+CREATE TABLE IF NOT EXISTS runs (                    -- one row per crawl run (status page)
+  id              INTEGER PRIMARY KEY AUTOINCREMENT,
+  started_at      INTEGER NOT NULL,
+  finished_at     INTEGER,
+  ok              INTEGER NOT NULL DEFAULT 0,
+  newest          INTEGER,                             -- ids returned by /newest
+  unseen          INTEGER,                             -- not yet in D1
+  fetched         INTEGER,                             -- item details downloaded
+  fetch_failed    INTEGER,
+  predicted       INTEGER,
+  predict_failed  INTEGER,
+  fallback_used   INTEGER,
+  skipped         INTEGER,
+  selected_id     INTEGER,
+  platform        TEXT,
+  error           TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_runs_started ON runs(started_at);
+CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT, updated_at INTEGER);
+CREATE INDEX IF NOT EXISTS idx_items_final ON items(final_points, hn_time)

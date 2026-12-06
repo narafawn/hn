@@ -130,6 +130,11 @@ GITHUB_REF = "${process.env.DISPATCH_REF || 'main'}"
 [[kv_namespaces]]
 binding = "IMAGES_KV"
 id = "${ns}"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "${config.d1Name}"
+database_id = "${await findD1()}"
 ${config.r2Bucket ? `\n[[r2_buckets]]\nbinding = "IMAGES"\nbucket_name = "${config.r2Bucket}"\n` : ''}`;
   return toml;
 }

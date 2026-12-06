@@ -33,6 +33,18 @@ flowchart LR
 | note への投稿 | note には公式 API がないため、`_note_session_v5` cookie を使って editor.note.com と同じ内部 API を呼びます（下書き作成 → 画像を note にアップロード → `draft_save` → アイキャッチ → `PUT status: published`）。note で使えない書式は変換します。表は箇条書きに、`:::` ブロックは引用にし、mermaid は書かせません。公開に失敗した場合は下書きのまま残し、同じ記事を作り直しません（重複下書きを防ぐため） |
 | 画像 | エージェントが作った画像とアイキャッチは Cloudflare KV に保存し、Worker の `https://hn-qiita.<subdomain>.workers.dev/i/...` から配信します。R2 を有効にした場合は、変数 `R2_BUCKET_NAME` を設定すると R2 に保存します |
 
+## ステータスページ
+
+`https://hn-qiita.<subdomain>.workers.dev/` に、Worker が D1 から生成するステータスページがあります（60 秒ごとに自動更新。JSON は `/api/status`）。
+
+- **ヘルスチェック:** 毎分の起動（Worker → GitHub）、HN のダウンロード、points の予測、記事の投稿を「正常 / 注意 / 異常」で表示します
+- **集計:** 最後のクロール、24 時間の実行回数・ダウンロード件数・予測件数、プラットフォームごとの今日の投稿数
+- **グラフ:** 1 時間ごとのクロール回数（目安 60 回）と予測件数
+- **予測の精度:** 投稿から 24 時間後の points と予測を比べた散布図、平均絶対誤差、順位相関、予測帯ごとの実績
+- **一覧:** 投稿した記事（リンク・失敗理由）、最近の item、GitHub Actions の実行結果
+
+ページは公開 URL ですが、表示するのは HN のタイトル・集計値・投稿 URL・エラーメッセージだけで、API キーや cookie は含みません。
+
 ## セットアップ
 
 ### 1. GitHub Secrets（Settings → Secrets and variables → Actions → Secrets）

@@ -28,45 +28,95 @@ function summary(md) {
 }
 
 async function crawl() {
+  const stats = { started_at: now(), ok: 0 };
+  const runId = (await sql('INSERT INTO runs (started_at) VALUES (?) RETURNING id', [stats.started_at]))[0]?.id;
+  try {
+    await crawlSteps(stats);
+    stats.ok = 1;
+  } catch (e) {
+    stats.error = String(e.stack || e.message).slice(0, 2000);
+    throw e;
+  } finally {
+    const cols = ['finished_at', 'ok', 'newest', 'unseen', 'fetched', 'fetch_failed', 'predicted', 'predict_failed', 'fallback_used', 'skipped', 'selected_id', 'platform', 'error'];
+    stats.finished_at = now();
+    await sql(`UPDATE runs SET ${cols.map((c) => `${c}=?`).join(', ')} WHERE id=?`, [...cols.map((c) => stats[c] ?? null), runId])
+      .catch((e) => console.warn(`run log: ${e.message}`));
+    // Keep two weeks of run history.
+    await sql('DELETE FROM runs WHERE started_at < ?', [now() - 14 * 86400]).catch(() => {});
+  }
+}
+
+async function crawlSteps(stats) {
   // 1. newest stories not yet in D1
   const ids = await newestIds(config.scanNewest);
   const known = new Set((await sql(`SELECT id FROM items WHERE id IN (${ids.map(() => '?').join(',')})`, ids)).map((r) => r.id));
   const fresh = ids.filter((id) => !known.has(id));
   console.log(`newest=${ids.length} unseen=${fresh.length}`);
 
-  const fetched = (await pool(fresh, 10, item)).filter((s) => s && !s.error);
+  const results = await pool(fresh, 10, item);
+  const fetched = results.filter((s) => s && !s.error);
+  Object.assign(stats, { newest: ids.length, unseen: fresh.length, fetched: fetched.length, fetch_failed: fresh.length - fetched.length });
   const t = now();
   const toPredict = [];
+  let skipped = 0;
   for (const s of fetched) {
     const ok = s.type === 'story' && !s.dead && !s.deleted && s.title && t - s.time <= config.maxAgeToPredictMin * 60;
     if (ok && toPredict.length < config.maxPredictPerRun) toPredict.push(s);
     else if (!ok) {
+      skipped++;
       await sql('INSERT OR IGNORE INTO items (id, title, url, by, hn_time, status, created_at) VALUES (?,?,?,?,?,?,?)',
         [s.id, s.title || '', s.url || null, s.by || null, s.time || t, 'skipped', t]);
     }
   }
+  stats.skipped = skipped;
 
   // 2. predict points
+  stats.predicted = 0;
+  stats.predict_failed = 0;
+  stats.fallback_used = 0;
   if (toPredict.length) {
     const authors = await pool(toPredict, 10, (s) => user(s.by));
     const preds = await predict(toPredict.map((story, i) => ({ story, author: authors[i]?.error ? null : authors[i] })));
     await pool(toPredict, 5, async (s, i) => {
       const p = preds[i];
-      if (!p || p.error) return; // retried next run
+      if (!p || p.error) {
+        stats.predict_failed++;
+        return; // retried next run
+      }
       await sql(`INSERT OR IGNORE INTO items (id, title, url, by, hn_time, predicted, front_prob, probs, model, points, points_at, status, created_at)
                  VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`,
         [s.id, s.title, s.url || null, s.by, s.time, Math.round(p.predicted * 10) / 10, p.front, p.probs ? JSON.stringify(p.probs) : null, p.model, s.score ?? 1, t, 'new', t]);
+      stats.predicted++;
+      if (p.model === config.fallbackModel) stats.fallback_used++;
       console.log(`predicted ${s.id} ${Math.round(p.predicted)}pt front=${(p.front * 100).toFixed(0)}% "${s.title}"`);
     });
   }
 
-  // 3. attach eyecatch images whose batch finished after the article was posted
+  // 3. record the points ~24h after submission, to measure prediction accuracy
+  await recordFinalPoints().catch((e) => console.warn(`final points: ${e.message}`));
+
+  // 4. attach eyecatch images whose batch finished after the article was posted
   await attachPendingEyecatches().catch((e) => console.warn(`eyecatch attach: ${e.message}`));
 
-  // 4. choose what to publish
+  // 5. choose what to publish
   const picked = await select();
+  stats.selected_id = picked?.id ?? null;
+  stats.platform = picked?.platform ?? null;
   output('publish_id', picked?.id || '');
   output('platform', picked?.platform || '');
+}
+
+async function recordFinalPoints() {
+  const t = now();
+  const rows = await sql(`SELECT id FROM items WHERE final_points IS NULL AND predicted IS NOT NULL
+                          AND hn_time < ? AND hn_time > ? ORDER BY hn_time LIMIT 40`, [t - 24 * 3600, t - 72 * 3600]);
+  const live = await pool(rows, 10, (r) => item(r.id));
+  await pool(rows, 5, async (r, i) => {
+    const s = live[i];
+    if (!s || s.error) return;
+    await sql('UPDATE items SET final_points=?, final_at=? WHERE id=?', [s.dead || s.deleted ? 0 : s.score || 0, t, r.id]);
+  });
+  if (rows.length) console.log(`final points recorded for ${rows.length} item(s)`);
 }
 
 const PLATFORM_LIMITS = {
