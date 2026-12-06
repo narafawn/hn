@@ -9,7 +9,10 @@ export const config = {
   // --- credentials -------------------------------------------------------
   qiitaToken: env.QIITA_API_KEY,
   noteSession: env.NOTE_SESSION_V5, // _note_session_v5 cookie of note.com
-  geminiKey: env.FREE_GEMINI_API_KEY,
+  // FREE_GEMINI_API_KEY may hold several keys separated by commas: on a rate limit (429) or a
+  // server error the next key is tried before waiting.
+  geminiKeys: (env.FREE_GEMINI_API_KEY || '').split(/[\s,]+/).filter(Boolean),
+  get geminiKey() { return this.geminiKeys[0]; },
   imageKey: env.GEMINI_KEY_FOR_IMAGE_GENERATION_ONLY,
   cfEmail: env.CLOUDFLARE_EMAIL,
   cfKey: env.CLOUDFLARE_GLOBAL_API_KEY,

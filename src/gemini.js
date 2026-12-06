@@ -1,27 +1,84 @@
 // Gemini API client: Decisions API, generateContent, Interactions API (Antigravity agent).
-import { config, fetchRetry, json, need, sleep } from './config.js';
+import { config, json, need, sleep } from './config.js';
 
 const BASE = 'https://generativelanguage.googleapis.com/v1beta';
 
-async function call(path, body, { key = config.geminiKey, method = 'POST', timeoutMs } = {}) {
-  need('geminiKey');
-  const res = await fetchRetry(`${BASE}${path}`, {
-    method,
-    headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key },
-    body: body ? JSON.stringify(body) : undefined,
-    timeoutMs,
-  }, { label: `gemini ${path}` });
-  return json(res, `gemini ${path}`);
+// Keys of FREE_GEMINI_API_KEY are used round-robin from the last key that worked. Agent
+// interactions and their environments belong to the key (project) that created them, so they
+// stay pinned to it.
+let cursor = 0;
+const pinned = new Map(); // interaction id / environment id -> key
+
+const RETRY_ROUNDS = 6;
+const isKeyProblem = (status, text) => status === 401 || status === 403 || (status === 400 && /API_KEY_INVALID|API key/i.test(text));
+
+/** Send one request, rotating keys on 429 / 5xx / network errors / invalid keys. Returns { res, key }. */
+export async function send(path, { method = 'POST', body, timeoutMs, keys, url } = {}) {
+  const list = keys?.length ? keys : config.geminiKeys;
+  if (!list.length) need('geminiKey');
+  const target = url || `${BASE}${path}`;
+  let last;
+  for (let round = 0; round < RETRY_ROUNDS; round++) {
+    let hint = Infinity;
+    let keyProblem = null;
+    let retryable = false;
+    for (let k = 0; k < list.length; k++) {
+      const i = (cursor + k) % list.length;
+      const key = list[i];
+      let res;
+      try {
+        res = await fetch(target, {
+          method,
+          headers: { ...(body ? { 'Content-Type': 'application/json' } : {}), 'x-goog-api-key': key },
+          body: body ? JSON.stringify(body) : undefined,
+          signal: AbortSignal.timeout(timeoutMs || 120_000),
+        });
+      } catch (e) {
+        last = e;
+        retryable = true;
+        continue;
+      }
+      if (res.status === 429 || res.status >= 500 || [400, 401, 403].includes(res.status)) {
+        const text = await res.text();
+        if (res.status < 429 && !isKeyProblem(res.status, text)) return { res: new Response(text, res), key };
+        last = new Error(`gemini ${path}: HTTP ${res.status} (key #${i + 1}/${list.length}) ${text.slice(0, 500)}`);
+        if (res.status < 429) {
+          keyProblem = { res: new Response(text, res), key };
+          continue;
+        }
+        retryable = true;
+        if (res.status === 429) {
+          const h = Number(res.headers.get('retry-after')) || Number(text.match(/retry in (\d+(?:\.\d+)?)\s*s/i)?.[1]);
+          hint = Math.min(hint, h || 30);
+        }
+        if (list.length > 1) console.warn(`${last.message.slice(0, 160)} -> next key`);
+        continue;
+      }
+      if (keys === undefined || keys === config.geminiKeys) cursor = i;
+      return { res, key };
+    }
+    // Every key failed this round. Only bad keys: give the caller the error response.
+    if (keyProblem && !retryable) return keyProblem;
+    if (round < RETRY_ROUNDS - 1) {
+      await sleep(hint !== Infinity ? Math.min(hint, 120) * 1000 + 1000 : 1000 * 2 ** round + Math.random() * 500);
+    }
+  }
+  throw last;
+}
+
+async function call(path, body, { method = 'POST', timeoutMs, keys } = {}) {
+  const { res, key } = await send(path, { method, body, timeoutMs, keys });
+  return { body: await json(res, `gemini ${path}`), key };
 }
 
 // ---------------------------------------------------------------- Decisions
 export async function decide(input, questions, model = config.decisionModel) {
-  return call('/decisions', { model, input, questions });
+  return (await call('/decisions', { model, input, questions })).body;
 }
 
 // ---------------------------------------------------------- generateContent
 export async function generateJson(model, prompt, schema) {
-  const res = await call(`/models/${model}:generateContent`, {
+  const { body: res } = await call(`/models/${model}:generateContent`, {
     contents: [{ role: 'user', parts: [{ text: prompt }] }],
     generationConfig: { responseMimeType: 'application/json', responseSchema: schema, temperature: 0.2 },
   });
@@ -39,12 +96,13 @@ const imageRequest = (prompt, aspectRatio) => ({
 
 /** Submit an image generation batch. Returns the batch name ("batches/..."). */
 export async function submitImageBatch(prompt, { aspectRatio = '16:9', displayName = 'hn-qiita' } = {}) {
-  const res = await call(`/models/${config.imageModel}:batchGenerateContent`, {
+  need('imageKey');
+  const { body: res } = await call(`/models/${config.imageModel}:batchGenerateContent`, {
     batch: {
       display_name: displayName,
       input_config: { requests: { requests: [{ request: imageRequest(prompt, aspectRatio), metadata: { key: 'image' } }] } },
     },
-  }, { key: config.imageKey });
+  }, { keys: [config.imageKey] });
   return res.name;
 }
 
@@ -58,7 +116,8 @@ function imageFromResponse(response) {
  * Check a batch. Returns { state: 'pending' } | { state: 'done', image } | { state: 'failed', error }.
  */
 export async function getImageBatch(name) {
-  const b = await call(`/${name}`, null, { key: config.imageKey, method: 'GET' });
+  need('imageKey');
+  const { body: b } = await call(`/${name}`, null, { keys: [config.imageKey], method: 'GET' });
   const state = b.metadata?.state || b.state || '';
   if (!b.done && !/SUCCEEDED|FAILED|CANCELLED|EXPIRED/.test(state)) return { state: 'pending' };
   if (!/SUCCEEDED/.test(state) && !b.response) return { state: 'failed', error: `${state} ${JSON.stringify(b.error || '')}` };
@@ -83,31 +142,39 @@ export async function runAgent(text, { environmentId, previousId } = {}) {
     background: true,
   };
   if (previousId) body.previous_interaction_id = previousId;
-  let it = await call('/interactions', body, { timeoutMs: 300_000 });
+  // A continuation must use the key that created the environment / previous interaction.
+  const pin = pinned.get(previousId) || pinned.get(environmentId);
+  const created = await call('/interactions', body, { timeoutMs: 300_000, keys: pin ? [pin] : undefined });
+  const key = created.key;
+  const keys = [key];
+  let it = created.body;
+  pinned.set(it.id, key);
   const deadline = Date.now() + config.agentTimeoutMin * 60_000;
   while (it.status === 'in_progress' || it.status === 'queued') {
     if (Date.now() > deadline) {
-      await call(`/interactions/${it.id}:cancel`, {}).catch(() => {});
+      await call(`/interactions/${it.id}:cancel`, {}, { keys }).catch(() => {});
       throw new Error(`Agent interaction ${it.id} timed out`);
     }
     await sleep(10_000);
-    it = await call(`/interactions/${it.id}`, null, { method: 'GET' });
+    it = (await call(`/interactions/${it.id}`, null, { method: 'GET', keys })).body;
   }
   console.log(`agent interaction ${it.id}: ${it.status}, tokens=${it.usage?.total_tokens ?? '?'}`);
   if (it.status === 'failed') throw new Error(`Agent failed: ${JSON.stringify(it.error || it).slice(0, 1000)}`);
+  const envId = it.environment_id || it.environment?.id || environmentId;
+  if (envId) pinned.set(envId, key);
   return {
     id: it.id,
     status: it.status,
-    environmentId: it.environment_id || it.environment?.id || environmentId,
+    environmentId: envId,
     text: it.output_text ?? '',
   };
 }
 
 /** Download a file from an agent environment (path relative to the sandbox root, e.g. workspace/article.md). */
 export async function downloadEnvFile(environmentId, path) {
-  need('geminiKey');
   const url = `${BASE}/environments/${environmentId}/files/${path.split('/').map(encodeURIComponent).join('/')}?alt=media`;
-  const res = await fetchRetry(url, { headers: { 'x-goog-api-key': config.geminiKey } }, { label: `env file ${path}`, retries: 2 });
+  const pin = pinned.get(environmentId);
+  const { res } = await send(`/environments/${environmentId}/files/${path}`, { method: 'GET', url, keys: pin ? [pin] : undefined });
   if (!res.ok) throw new Error(`download ${path}: HTTP ${res.status} ${(await res.text()).slice(0, 300)}`);
   return Buffer.from(await res.arrayBuffer());
 }
