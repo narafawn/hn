@@ -53,8 +53,8 @@ jobs:
       publish_id: ${{ steps.crawl.outputs.publish_id }}
       platform: ${{ steps.crawl.outputs.platform }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
           cache: npm
@@ -73,8 +73,8 @@ jobs:
       group: publish
       cancel-in-progress: false
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
       - run: npm ci # zenn-markdown-html for the Zenn render check
@@ -83,7 +83,7 @@ jobs:
           ruby-version: "3.3"
           bundler-cache: true # qiita-markdown for the Qiita render check
       - run: bundle exec node src/main.js publish ${{ needs.crawl.outputs.publish_id }} ${{ needs.crawl.outputs.platform }}
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: article-${{ needs.crawl.outputs.publish_id }}
