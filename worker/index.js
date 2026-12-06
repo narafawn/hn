@@ -53,7 +53,9 @@ async function image(request, env, key) {
 
 async function dispatch(env) {
   let result;
-  if (!env.GH_DISPATCH_TOKEN) {
+  // Tolerate a pasted token with surrounding whitespace, quotes or a "NAME=" prefix.
+  const token = (env.GH_DISPATCH_TOKEN || '').trim().replace(/^GH_DISPATCH_TOKEN\s*=\s*/, '').replace(/^["']|["']$/g, '').trim();
+  if (!token) {
     result = { ok: false, status: 0, message: 'GH_DISPATCH_TOKEN が Worker に設定されていません（setup ワークフローを実行してください）' };
   } else {
     try {
@@ -62,7 +64,7 @@ async function dispatch(env) {
         {
           method: 'POST',
           headers: {
-            Authorization: `Bearer ${env.GH_DISPATCH_TOKEN}`,
+            Authorization: `Bearer ${token}`,
             Accept: 'application/vnd.github+json',
             'User-Agent': 'hn-qiita-worker',
             'X-GitHub-Api-Version': '2022-11-28',
@@ -71,6 +73,7 @@ async function dispatch(env) {
         },
       );
       result = { ok: res.ok, status: res.status, message: res.ok ? '' : (await res.text()).slice(0, 300) };
+      if (res.status === 401) result.message = `GH_DISPATCH_TOKEN が無効です（期限切れ・削除済み・コピーミス）。トークンを作り直して secret を更新し、setup を再実行してください。 ${result.message}`;
     } catch (e) {
       result = { ok: false, status: 0, message: e.message };
     }
