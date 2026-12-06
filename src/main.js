@@ -141,6 +141,8 @@ async function openPlatforms(dayStart) {
   const counts = await sql(`SELECT COALESCE(platform,'qiita') AS p, COUNT(*) AS n FROM items
                             WHERE (status='posted' AND posted_at >= ?) OR status='generating' GROUP BY 1`, [dayStart]);
   const count = Object.fromEntries(counts.map((r) => [r.p, r.n]));
+  const lastRows = await sql("SELECT COALESCE(platform,'qiita') AS p, MAX(posted_at) AS t FROM items WHERE status='posted' GROUP BY 1");
+  const last = Object.fromEntries(lastRows.map((r) => [r.p, r.t || 0]));
   const hour = jstHour();
   const res = [];
   for (const platform of config.platforms) {
@@ -148,6 +150,7 @@ async function openPlatforms(dayStart) {
     if (!lim) continue;
     const n = count[platform] || 0;
     if (n >= lim.max) continue;
+    if (now() - (last[platform] || 0) < config.minPostGapMin * 60) continue;
     const slotsOpen = lim.slots.filter((h) => h <= hour).length;
     res.push({ platform, n, slotOpen: n < slotsOpen });
   }
@@ -159,6 +162,11 @@ async function select() {
   const t = now();
   // Recover items stuck in "generating" (cancelled jobs etc.)
   await sql("UPDATE items SET status='failed', error='stale generating' WHERE status='generating' AND points_at < ?", [t - 90 * 60]);
+
+  // One article at a time: the publish jobs run one by one anyway, and GitHub cancels a queued
+  // job when a newer one is queued, which would leave the claimed story stuck.
+  const busy = await sql("SELECT id, platform FROM items WHERE status='generating' LIMIT 1");
+  if (busy.length) return console.log(`article ${busy[0].id} (${busy[0].platform}) is still being written; not selecting another`);
 
   const platforms = await openPlatforms(jstDayStart());
   if (!platforms.length) return;

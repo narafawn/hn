@@ -84,6 +84,7 @@ Actions → setup → Run workflow を実行すると、次の処理が走りま
 | `MAX_POSTS_PER_DAY` | `5` | 1 日の最大投稿数（JST） |
 | `SLOT_HOURS` | `7,10,12,18,21` | 投稿枠が開く時刻（JST） |
 | `MIN_SCORE` | `80` | 投稿する最低スコア |
+| `MIN_POST_GAP_MIN` | `90` | 同じプラットフォームに続けて投稿するときの最短間隔（分）。記事の作成は常に1件ずつ |
 | `INSTANT_PUBLISH_POINTS` | `400` | この points を超えたら枠を待たずに投稿 |
 | `DRY_RUN` | `false` | `true` にすると Qiita に投稿せず、記事を Artifact に保存するだけ |
 | `QIITA_PRIVATE` | `false` | 限定共有で投稿 |

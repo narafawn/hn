@@ -48,6 +48,9 @@ export const config = {
   // Publish immediately (outside slots) when actual points reach this value.
   instantPublishPoints: num(env.INSTANT_PUBLISH_POINTS, 400),
   maxAttempts: num(env.MAX_ATTEMPTS, 2),
+  // Minimum minutes between two posts on the same platform (also stops a burst of catch-up posts
+  // when several slots of the day have already passed).
+  minPostGapMin: num(env.MIN_POST_GAP_MIN, 90),
 
   // --- article generation -----------------------------------------------
   agent: env.ANTIGRAVITY_AGENT || 'antigravity-preview-09-2026',
