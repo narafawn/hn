@@ -50,8 +50,21 @@ export async function publishZenn(storyId, article) {
       git('pull', '--rebase', 'origin', branch);
     }
   }
+  // Zenn deploys on push through the Zenn Connect app; check that the article really went live.
+  for (let i = 0; i < 20; i++) {
+    await sleep(15_000);
+    const res = await fetch(`https://zenn.dev/api/articles/${slug}`).catch(() => null);
+    if (res?.ok) {
+      const a = (await res.json()).article || {};
+      const url = a.path ? `https://zenn.dev${a.path}` : `https://zenn.dev/${a.user?.username || config.zennUsername}/articles/${slug}`;
+      return { slug, url, published: a.published !== false };
+    }
+  }
   const url = config.zennUsername ? `https://zenn.dev/${config.zennUsername}/articles/${slug}` : `zenn:${slug}`;
-  return { slug, url };
+  return {
+    slug, url, published: false,
+    warning: `pushed ${file} but it is not on Zenn after 5 min: check https://zenn.dev/dashboard/deploys (repository ${process.env.GITHUB_REPOSITORY || ''} and branch ${branch} linked?)`,
+  };
 }
 
 /** Is the story's article already on the Zenn branch, and how many were added since `since` (unix s)? */

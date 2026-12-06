@@ -311,8 +311,10 @@ async function publish(id, platform = 'qiita') {
       ({ url } = await publishNote(article));
       await recordPosted("UPDATE items SET status='posted', post_url=?, posted_at=?, error=NULL WHERE id=?", [url, now(), id]);
     } else if (platform === 'zenn') {
-      ({ url } = await publishZenn(id, article));
-      await recordPosted("UPDATE items SET status='posted', post_url=?, posted_at=?, error=NULL WHERE id=?", [url, now(), id]);
+      const z = await publishZenn(id, article);
+      url = z.url;
+      await recordPosted("UPDATE items SET status='posted', post_url=?, posted_at=?, error=? WHERE id=?", [url, now(), z.warning || null, id]);
+      if (z.warning) console.warn(`::warning::${z.warning}`);
     } else {
       const posted = await postItem(article);
       url = posted.url;
