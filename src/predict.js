@@ -13,7 +13,11 @@ export const BUCKETS = [
   ['1000+ points (all-time memorable)', 1300],
 ];
 
-export function describe(story, author) {
+/**
+ * Text given to the models. blind=true keeps only what exists at submission time
+ * (no points, comments, age or author karma) - used by the evaluation.
+ */
+export function describe(story, author, { blind = false } = {}) {
   const posted = new Date(story.time * 1000);
   const ageMin = Math.max(0, Math.round((Date.now() / 1000 - story.time) / 60));
   const text = (story.text || '').replace(/<[^>]+>/g, ' ').replace(/&#x27;/g, "'").replace(/&quot;/g, '"').replace(/&amp;/g, '&');
@@ -23,9 +27,11 @@ export function describe(story, author) {
     story.url ? `URL: ${story.url}` : 'URL: (none, self post)',
     story.url ? `Domain: ${domainOf(story.url)}` : '',
     text ? `Text: ${text.slice(0, 1200)}` : '',
-    `Submitter: ${story.by}${author ? ` (karma ${author.karma}, account since ${new Date(author.created * 1000).getUTCFullYear()})` : ''}`,
-    `Submitted at: ${posted.toUTCString()} (${ageMin} minutes ago)`,
-    `Current points: ${story.score ?? 1}, comments: ${story.descendants ?? 0}`,
+    ...(blind ? [`Submitted at: ${posted.toUTCString()}`] : [
+      `Submitter: ${story.by}${author ? ` (karma ${author.karma}, account since ${new Date(author.created * 1000).getUTCFullYear()})` : ''}`,
+      `Submitted at: ${posted.toUTCString()} (${ageMin} minutes ago)`,
+      `Current points: ${story.score ?? 1}, comments: ${story.descendants ?? 0}`,
+    ]),
   ].filter(Boolean).join('\n');
 }
 
@@ -41,8 +47,7 @@ export function expectation(probs) {
   return total ? e / total : 0;
 }
 
-async function predictOneDecision(story, author) {
-  const res = await decide(describe(story, author), {
+export const DECISION_QUESTIONS = {
     points: {
       type: 'score',
       instructions: 'Predict the final number of points (upvotes) this Hacker News story will reach. Be calibrated: most new submissions get fewer than 10 points.',
@@ -53,17 +58,20 @@ async function predictOneDecision(story, author) {
       instructions: 'Will this story reach the Hacker News front page (top 30)?',
       criteria: { true_description: 'It reaches the front page', false_description: 'It never reaches the front page' },
     },
-  });
+};
+
+async function predictOneDecision(story, author) {
+  const res = await decide(describe(story, author), DECISION_QUESTIONS);
   const probs = res.answers.points.probabilities;
   return { predicted: expectation(probs), front: res.answers.front.noul, probs, model: config.decisionModel };
 }
 
-async function predictFallback(stories) {
+export async function predictFallback(stories, { blind = false } = {}) {
   const prompt = [
     'You are an expert on Hacker News. For each newly submitted story below, predict the final points it will reach',
     'and the probability it reaches the front page. Be calibrated: most new submissions get fewer than 10 points.',
     '',
-    ...stories.map(({ story, author }) => `### id=${story.id}\n${describe(story, author)}\n`),
+    ...stories.map(({ story, author }) => `### id=${story.id}\n${describe(story, author, { blind })}\n`),
   ].join('\n');
   const out = await generateJson(config.fallbackModel, prompt, {
     type: 'ARRAY',
