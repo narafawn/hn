@@ -22,3 +22,5 @@ CREATE INDEX IF NOT EXISTS idx_items_status_time ON items(status, hn_time);
 CREATE INDEX IF NOT EXISTS idx_items_posted_at ON items(posted_at);
 -- migrations (errors such as "duplicate column" are ignored by `setup`)
 ALTER TABLE items ADD COLUMN eyecatch_batch TEXT;
+ALTER TABLE items ADD COLUMN platform TEXT;      -- qiita | zenn (the one platform this story is published to)
+ALTER TABLE items ADD COLUMN post_url TEXT;

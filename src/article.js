@@ -1,4 +1,4 @@
-// Article generation with the Antigravity agent, image hosting on R2, and Qiita formatting checks.
+// Article generation with the Antigravity agent, image hosting on Cloudflare, and Qiita / Zenn formatting checks.
 import { createHash } from 'node:crypto';
 import { putImage } from './cloudflare.js';
 import { config, sleep } from './config.js';
@@ -22,9 +22,47 @@ const QIITA_RULES = `
 - HTML タグ（script/iframe/style）は使わない。
 `;
 
-function articlePrompt(story, extra) {
-  return `あなたは Qiita で毎回トレンド 1 位を取り、1000 いいね・100 万 PV を叩き出す日本のトップテックライターです。
-Hacker News で話題になりつつある次の投稿について、日本のエンジニアに向けた Qiita 記事を日本語で書いてください。
+const ZENN_RULES = `
+## Zenn Markdown のルール（厳守。https://zenn.dev/zenn/articles/markdown-guide 準拠）
+- タイトル・Front Matter は本文に書かない（別ファイルの meta.json に書く）。本文の見出しは \`## \` から始め、レベルを飛ばさない（## → ### → ####）。
+- 太字は \`**太字**\`。記号の内側に空白を入れない（\`** 太字 **\` は NG）。
+- 太字の内側の先頭・末尾に括弧や句読点を置かない（\`**「重要」**です\` は描画されない → \`「**重要**」です\` と書く）。
+- 太字の中にインラインコードやリンクを入れない（\`**\\\`code\\\`**\` は NG）。
+- **HTML タグは一切使えない**（\`<strong>\` \`<br>\` \`<details>\` などはそのまま文字として表示される）。
+- 見出し・表・コードブロック・\`:::\` ブロックの前後には空行を入れる。
+- 表はヘッダー行・区切り行（\`|---|---|\`）・各行の列数を必ず揃える。セル内の \`|\` は \`\\|\` とエスケープ。
+- コードブロックは \`\`\`言語名 で開始し必ず閉じる。ファイル名付きは \`\`\`js:main.js\` の形式。差分は \`\`\`diff js\`。
+- 補足ボックスは \`:::message\`（情報）/ \`:::message alert\`（警告）で開始し \`:::\` で閉じる。Qiita の \`:::note\` は使えない。
+- 折りたたみは \`:::details タイトル\` 〜 \`:::\`。
+- 図解には Zenn が対応している \`\`\`mermaid コードブロックを使ってよい（構文エラーに注意）。
+- 数式は \`$...$\` / \`$$...$$\`。脚注は \`[^1]\`。
+- リンクカードにしたい URL は単独の行に置く。
+- 画像は \`![説明](images/ファイル名.png)\` の相対パスで書く（後で公開 URL に置き換える）。
+`;
+
+const PLATFORM = {
+  qiita: {
+    name: 'Qiita',
+    rules: QIITA_RULES,
+    goal: 'Qiita で毎回トレンド 1 位を取り、1000 いいね・100 万 PV を叩き出す',
+    callout: '`:::note info`',
+    meta: `- workspace/meta.json : {"title": "記事タイトル", "tags": ["タグ1", "タグ2", ...], "images": ["images/xxx.png", ...]}
+  - tags は Qiita で人気のある既存タグを 3〜5 個（例: Python, JavaScript, AI, 機械学習, セキュリティ, Linux, Rust, Go, 初心者, 個人開発 など）。空白を含めない。`,
+  },
+  zenn: {
+    name: 'Zenn',
+    rules: ZENN_RULES,
+    goal: 'Zenn で毎回トレンド 1 位を取り、1000 いいね・100 万 PV を叩き出す',
+    callout: '`:::message`',
+    meta: `- workspace/meta.json : {"title": "記事タイトル（60 文字以内）", "emoji": "記事を象徴する絵文字 1 つ", "topics": ["topic1", ...], "images": ["images/xxx.png", ...]}
+  - topics は Zenn で人気のある既存トピックを 3〜5 個。英小文字と数字のみ（例: linux, ubuntu, python, javascript, typescript, rust, go, ai, llm, security, aws, githubactions）。`,
+  },
+};
+
+function articlePrompt(story, extra, platform) {
+  const P = PLATFORM[platform];
+  return `あなたは ${P.goal}日本のトップテックライターです。
+Hacker News で話題になりつつある次の投稿について、日本のエンジニアに向けた ${P.name} 記事を日本語で書いてください。
 
 # 元ネタ
 - タイトル: ${story.title}
@@ -42,7 +80,7 @@ ${extra}
 
 # バズる記事の要件
 - タイトル: 32〜60 文字程度。具体的なベネフィット・数字・意外性で「読まずにいられない」ものにする。ただし内容と乖離した釣りタイトルは禁止。
-- 冒頭: 1〜3 行で「なぜ今これを読むべきか」を示し、直後に \`:::note info\` で「この記事でわかること / 3 行まとめ」を置く。
+- 冒頭: 1〜3 行で「なぜ今これを読むべきか」を示し、直後に ${P.callout} ブロックで「この記事でわかること / 3 行まとめ」を置く。
 - 構成例: はじめに → 何が起きたのか → 技術的なポイントの解説（図解・コード・表で噛み砕く） → HN での議論（海外エンジニアの本音、賛否両論を翻訳・要約） → 日本のエンジニアにとっての意味・実務への活かし方 → 実際に試す手順（あれば） → まとめ → 参考リンク。
 - 専門用語は初出で一言説明し、初心者にも上級者にも価値があるようにする。読みやすさのため、1 段落は短く、箇条書き・表・図を適度に使う。
 - 試せるものはコマンドやコード例を載せる（動作が確かなものだけ）。
@@ -54,11 +92,10 @@ ${extra}
 - 理解を大きく助ける場合のみ、元記事の画像・グラフを workspace/images/ にダウンロードして使ってよい（直後の行に「出典: [サイト名](URL)」を必ず書く）。
 - データがあれば Python (matplotlib) でグラフを作って workspace/images/ に PNG 保存してもよい。日本語フォントが無い環境では文字化けするので、グラフ内のラベルは英語にする。
 - 画像は 0〜4 枚。1 枚 5MB 以下の png / jpg / gif / webp。
-${QIITA_RULES}
+${P.rules}
 # 出力（必ずこのファイル名で保存）
 - workspace/article.md : 記事本文（Markdown。タイトルは含めない）
-- workspace/meta.json : {"title": "記事タイトル", "tags": ["タグ1", "タグ2", ...], "images": ["images/xxx.png", ...]}
-  - tags は Qiita で人気のある既存タグを 3〜5 個（例: Python, JavaScript, AI, 機械学習, セキュリティ, Linux, Rust, Go, 初心者, 個人開発 など）。空白を含めない。
+${P.meta}
   - images には article.md で参照した画像ファイルのパスをすべて列挙する。
 
 最後に、保存したファイルのパス一覧だけを短く返答してください。`;
@@ -140,11 +177,23 @@ async function waitEyecatch(name, minutes) {
   }
 }
 
-function check(md) {
-  const problems = lint(md);
-  const rendered = renderCheck(md);
+function check(md, platform) {
+  const problems = lint(md, platform);
+  const rendered = renderCheck(md, platform);
   if (rendered) problems.push(...rendered.problems);
   return problems;
+}
+
+function normalizeZennTopics(topics) {
+  const list = (Array.isArray(topics) ? topics : []).map((t) => String(t).toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 30)).filter(Boolean);
+  const uniq = [...new Set(list)].slice(0, 5);
+  if (!uniq.length) uniq.push('hackernews');
+  return uniq;
+}
+
+function normalizeEmoji(e) {
+  const m = String(e || '').match(/\p{Extended_Pictographic}(\uFE0F|\u200D\p{Extended_Pictographic})*/u);
+  return m ? m[0] : '📰';
 }
 
 function normalizeTags(tags) {
@@ -154,9 +203,14 @@ function normalizeTags(tags) {
   return uniq;
 }
 
-/** Generate a ready-to-post article: { title, body, tags }. */
-export async function generateArticle(story, { extra = '', eyecatchBatch = null } = {}) {
-  let run = await runAgent(articlePrompt(story, extra));
+/**
+ * Generate a ready-to-post article for a platform ('qiita' | 'zenn').
+ * Returns { title, body, tags, emoji, pendingEyecatch }.
+ */
+export async function generateArticle(story, { extra = '', eyecatchBatch = null, platform = 'qiita' } = {}) {
+  const P = PLATFORM[platform];
+  if (!P) throw new Error(`unknown platform ${platform}`);
+  let run = await runAgent(articlePrompt(story, extra, platform));
   let out;
   try {
     out = await fetchOutputs(run.environmentId);
@@ -166,32 +220,34 @@ export async function generateArticle(story, { extra = '', eyecatchBatch = null 
     out = await fetchOutputs(run.environmentId);
   }
 
-  let md = autofix(out.md);
-  let problems = check(md);
+  let md = autofix(out.md, platform);
+  let problems = check(md, platform);
   for (let round = 0; problems.length && round < config.fixRounds; round++) {
     console.log(`formatting problems (round ${round + 1}):\n- ${problems.join('\n- ')}`);
     run = await runAgent(
-      `workspace/article.md を Qiita で表示確認したところ、次の問題が見つかりました。すべて修正して同じパスに上書き保存してください（画像の相対パスはそのままでよい）。\n\n- ${problems.join('\n- ')}\n${QIITA_RULES}`,
+      `workspace/article.md を ${P.name} で表示確認したところ、次の問題が見つかりました。すべて修正して同じパスに上書き保存してください（画像の相対パスはそのままでよい）。\n\n- ${problems.join('\n- ')}\n${P.rules}`,
       { environmentId: run.environmentId, previousId: run.id },
     );
     out = await fetchOutputs(run.environmentId).catch(() => out);
-    md = autofix(out.md);
-    problems = check(md);
+    md = autofix(out.md, platform);
+    problems = check(md, platform);
   }
 
   md = await hostImages(md, out.meta, run.environmentId, story.id);
   let pendingEyecatch = null;
   if (eyecatchBatch) {
     const img = await waitEyecatch(eyecatchBatch, config.eyecatchWaitMin);
-    if (img === 'pending') pendingEyecatch = eyecatchBatch; // attached later by the crawl job
+    // Qiita: attached later by the crawl job. Zenn: skipped (the article emoji is its header).
+    if (img === 'pending') pendingEyecatch = platform === 'qiita' ? eyecatchBatch : null;
     else if (img) md = `${await eyecatchLine(story.id, img).catch(() => '')}\n\n${md}`;
   }
-  md = autofix(md);
+  md = autofix(md, platform);
   if (!/news\.ycombinator\.com\/item\?id=/.test(md)) md += `\n## 参考リンク\n\n- [Hacker News のスレッド](${hnUrl(story.id)})\n`;
 
-  const final = check(md).filter((p) => !p.includes('本文が短すぎる'));
+  const final = check(md, platform).filter((p) => !p.includes('本文が短すぎる'));
   if (final.length) throw new Error(`Article still has formatting problems:\n- ${final.join('\n- ')}`);
 
-  const title = String(out.meta.title || story.title).trim().slice(0, 255);
-  return { title, body: md, tags: normalizeTags(out.meta.tags), pendingEyecatch };
+  const title = String(out.meta.title || story.title).replace(/\s+/g, ' ').trim().slice(0, platform === 'zenn' ? 70 : 255);
+  const tags = platform === 'zenn' ? normalizeZennTopics(out.meta.topics || out.meta.tags) : normalizeTags(out.meta.tags);
+  return { title, body: md, tags, emoji: normalizeEmoji(out.meta.emoji), pendingEyecatch };
 }

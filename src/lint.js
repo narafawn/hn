@@ -1,5 +1,6 @@
-// Qiita Markdown (increments/qiita-markdown, CommonMark + GFM based) linter & auto-fixer,
-// plus a real render check with the qiita-markdown gem (scripts/render.rb).
+// Markdown linter & auto-fixer for Qiita (increments/qiita-markdown) and Zenn (zenn-markdown-html),
+// plus a real render check with each platform's own renderer
+// (scripts/render.rb for Qiita, scripts/render-zenn.mjs for Zenn).
 import { execFileSync } from 'node:child_process';
 import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -61,7 +62,7 @@ const MOVABLE_OPEN = /^[「『（(【［\["'“‘〈《]/u;
 const MOVABLE_CLOSE = /[」』）)】］\]"'”’〉》。、．，,.!?！？:：;；]$/u;
 
 /** Fix one `**content**` occurrence in context. Returns replacement text. */
-function fixBold(before, content, after) {
+function fixBold(before, content, after, platform) {
   let pre = '';
   let post = '';
   let c = content.replace(/^\s+|\s+$/g, ''); // rule: no whitespace just inside the markers
@@ -91,11 +92,12 @@ function fixBold(before, content, after) {
   const p = pre ? pre[pre.length - 1] : before;
   const n = post ? post[0] : after;
   if (okOpen(p, c) && okClose(c, n)) return `${pre}**${c}**${post}`;
-  // Still not parseable as emphasis (e.g. **`code`**です): use explicit HTML which Qiita allows.
-  return `${pre}<strong>${c}</strong>${post}`;
+  // Still not parseable as emphasis (e.g. **`code`**です). Qiita allows explicit HTML;
+  // Zenn escapes raw HTML, so there the emphasis is dropped instead of leaving stray "**".
+  return platform === 'zenn' ? `${pre}${c}${post}` : `${pre}<strong>${c}</strong>${post}`;
 }
 
-function fixBoldInLine(line) {
+function fixBoldInLine(line, platform) {
   const masked = maskCode(line);
   const pos = delimiterPositions(masked, '**');
   if (pos.length < 2) return line;
@@ -107,14 +109,14 @@ function fixBoldInLine(line) {
     const content = line.slice(a + 2, b);
     const valid = leftFlanking(masked, a, 2) && rightFlanking(masked, b, 2) && content.trim() === content;
     out += line.slice(last, a);
-    out += valid ? line.slice(a, b + 2) : fixBold(line[a - 1], content, line[b + 2]);
+    out += valid ? line.slice(a, b + 2) : fixBold(line[a - 1], content, line[b + 2], platform);
     last = b + 2;
   }
   return out + line.slice(last);
 }
 
 /** Apply safe automatic fixes. */
-export function autofix(md) {
+export function autofix(md, platform = 'qiita') {
   md = md.replace(/\r\n?/g, '\n').replace(/^﻿/, '');
   // Strip a wrapping ```markdown fence if the whole document was wrapped.
   const wrapped = md.trim().match(/^```(?:markdown|md)?\n([\s\S]*)\n```$/);
@@ -128,7 +130,13 @@ export function autofix(md) {
     t = t.replace(/^(#{1,6})([^#\s])/, '$1 $2'); // "##見出し" -> "## 見出し"
     if (hasH1 && /^#{1,5} /.test(t)) t = '#' + t;
     t = t.replace(/^(#{1,6} .*?)\s*#+\s*$/, '$1'); // trailing #'s
-    t = fixBoldInLine(t);
+    t = fixBoldInLine(t, platform);
+    // Callout boxes differ: Qiita ":::note info|warn|alert", Zenn ":::message" / ":::message alert".
+    if (platform === 'zenn') {
+      t = t.replace(/^:::note\s+(warn|alert)\s*$/, ':::message alert').replace(/^:::note(\s+info)?\s*$/, ':::message');
+    } else {
+      t = t.replace(/^:::message\s+alert\s*$/, ':::note alert').replace(/^:::message\s*$/, ':::note info');
+    }
     return t;
   });
   // Blank line before headings, tables, fences and note blocks (outside code).
@@ -137,16 +145,16 @@ export function autofix(md) {
   tagged.forEach((l) => {
     const prev = out[out.length - 1];
     const needsGap = !l.code || l.open;
-    const startsBlock = /^(#{1,6} |:::note|\|)/.test(l.text) || l.open;
+    const startsBlock = /^(#{1,6} |:::(note|message|details)|\|)/.test(l.text) || l.open;
     const prevIsTable = prev !== undefined && /^\|/.test(prev) && /^\|/.test(l.text);
-    if (needsGap && startsBlock && !prevIsTable && prev !== undefined && prev.trim() !== '' && !/^:::note/.test(prev)) out.push('');
+    if (needsGap && startsBlock && !prevIsTable && prev !== undefined && prev.trim() !== '' && !/^:::(note|message|details)/.test(prev)) out.push('');
     out.push(l.text);
   });
   return out.join('\n').replace(/\n{3,}/g, '\n\n').trim() + '\n';
 }
 
 /** Return a list of problems that remain (strings). */
-export function lint(md) {
+export function lint(md, platform = 'qiita') {
   const problems = [];
   const lines = scanLines(md);
   let inNote = 0;
@@ -167,9 +175,16 @@ export function lint(md) {
       if (level > lastLevel + 1) problems.push(`L${n}: 見出しレベルが飛んでいる (h${lastLevel} → h${level})`);
       lastLevel = level;
     }
-    if (/^:::note(\s+(info|warn|alert))?\s*$/.test(t)) inNote++;
-    else if (/^:::note/.test(t)) problems.push(`L${n}: :::note の種類は info / warn / alert のみ`);
-    else if (/^:::\s*$/.test(t)) inNote--;
+    if (platform === 'zenn') {
+      if (/^:::(message(\s+alert)?|details\s+\S.*)\s*$/.test(t)) inNote++;
+      else if (/^:::\S/.test(t)) problems.push(`L${n}: Zenn のブロックは :::message / :::message alert / :::details タイトル のみ`);
+      else if (/^:::\s*$/.test(t)) inNote--;
+      if (/<\/?[a-zA-Z][^>]*>/.test(maskCode(t))) problems.push(`L${n}: Zenn では HTML タグは使えない（エスケープされて表示される）`);
+    } else {
+      if (/^:::note(\s+(info|warn|alert))?\s*$/.test(t)) inNote++;
+      else if (/^:::\S/.test(t)) problems.push(`L${n}: Qiita のブロックは :::note info / warn / alert のみ`);
+      else if (/^:::\s*$/.test(t)) inNote--;
+    }
     const masked = maskCode(t);
     const pos = delimiterPositions(masked, '**');
     if (pos.length % 2) problems.push(`L${n}: 太字の ** が対になっていない: ${t.slice(0, 80)}`);
@@ -185,7 +200,7 @@ export function lint(md) {
     if (/<\s*(script|iframe|style)\b/i.test(t)) problems.push(`L${n}: 使用できない HTML タグ`);
   });
   if (fenceOpen) problems.push('コードブロック ``` が閉じていない');
-  if (inNote !== 0) problems.push(':::note ブロックの開始と終了 ::: の数が合わない');
+  if (inNote !== 0) problems.push('::: ブロックの開始と終了 ::: の数が合わない');
   problems.push(...lintTables(lines));
   const textLen = md.replace(/```[\s\S]*?```/g, '').replace(/\s/g, '').length;
   if (textLen < 2500) problems.push(`本文が短すぎる（${textLen} 文字）。読み応えのある分量にする`);
@@ -215,16 +230,19 @@ function lintTables(lines) {
 }
 
 /**
- * Render with the real qiita-markdown gem and look for formatting that broke.
- * Returns { problems, html } or null when Ruby / the gem is not available.
+ * Render with the platform's real renderer and look for formatting that broke.
+ * Returns { problems, html } or null when the renderer is not available.
  */
-export function renderCheck(md) {
-  const dir = mkdtempSync(join(tmpdir(), 'qiita-'));
+export function renderCheck(md, platform = 'qiita') {
+  const dir = mkdtempSync(join(tmpdir(), 'md-'));
   const file = join(dir, 'a.md');
   writeFileSync(file, md);
   let out;
   try {
-    out = execFileSync('ruby', ['-Eutf-8', new URL('../scripts/render.rb', import.meta.url).pathname, file], { encoding: 'utf8', env: { ...process.env, LANG: 'C.UTF-8' } });
+    const [bin, args] = platform === 'zenn'
+      ? [process.execPath, [new URL('../scripts/render-zenn.mjs', import.meta.url).pathname, file]]
+      : ['ruby', ['-Eutf-8', new URL('../scripts/render.rb', import.meta.url).pathname, file]];
+    out = execFileSync(bin, args, { encoding: 'utf8', env: { ...process.env, LANG: 'C.UTF-8' }, maxBuffer: 64 * 1024 * 1024 });
   } catch (e) {
     console.warn(`render check skipped: ${e.message.split('\n')[0]}`);
     return null;

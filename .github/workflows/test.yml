@@ -12,6 +12,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+      - run: npm ci
       - uses: ruby/setup-ruby@v1
         with:
           ruby-version: "3.3"

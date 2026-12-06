@@ -56,6 +56,17 @@ export const config = {
   // by then, the article is posted without it and the image is added later by the crawl job.
   eyecatchWaitMin: num(env.EYECATCH_WAIT_MIN, 5),
 
+  // --- platforms ---------------------------------------------------------
+  // Each HN story is published to at most one platform (no identical article on Qiita and Zenn).
+  platforms: (env.PLATFORMS || 'qiita,zenn').split(',').map((p) => p.trim()).filter(Boolean),
+  zennMaxPostsPerDay: num(env.ZENN_MAX_POSTS_PER_DAY, 5),
+  // Zenn slots are offset from Qiita's so both get fresh stories.
+  zennSlotHours: (env.ZENN_SLOT_HOURS || '8,11,13,19,22').split(',').map(Number),
+  zennBranch: env.ZENN_BRANCH || 'main', // the branch Zenn Connect deploys from
+  zennType: env.ZENN_TYPE || 'tech',
+  zennPublished: bool(env.ZENN_PUBLISHED, true),
+  zennUsername: env.ZENN_USERNAME || '', // only used to build the article URL in logs
+
   // --- qiita ---------------------------------------------------------------
   qiitaPrivate: bool(env.QIITA_PRIVATE, false),
   dryRun: bool(env.DRY_RUN, false),

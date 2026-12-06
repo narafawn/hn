@@ -9,7 +9,7 @@ on:
     - cron: "*/30 * * * *"
 
 permissions:
-  contents: read
+  contents: read # the publish job gets write access below (Zenn articles are commits)
 
 env:
   QIITA_API_KEY: ${{ secrets.QIITA_API_KEY }}
@@ -29,6 +29,12 @@ env:
   IMAGE_MODEL: ${{ vars.IMAGE_MODEL }}
   EYECATCH_WAIT_MIN: ${{ vars.EYECATCH_WAIT_MIN }}
   GENERATE_EYECATCH: ${{ vars.GENERATE_EYECATCH }}
+  PLATFORMS: ${{ vars.PLATFORMS }}
+  ZENN_MAX_POSTS_PER_DAY: ${{ vars.ZENN_MAX_POSTS_PER_DAY }}
+  ZENN_SLOT_HOURS: ${{ vars.ZENN_SLOT_HOURS }}
+  ZENN_BRANCH: ${{ vars.ZENN_BRANCH }}
+  ZENN_USERNAME: ${{ vars.ZENN_USERNAME }}
+  ZENN_PUBLISHED: ${{ vars.ZENN_PUBLISHED }}
 
 jobs:
   crawl:
@@ -39,6 +45,7 @@ jobs:
       cancel-in-progress: false
     outputs:
       publish_id: ${{ steps.crawl.outputs.publish_id }}
+      platform: ${{ steps.crawl.outputs.platform }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -52,6 +59,8 @@ jobs:
     if: needs.crawl.outputs.publish_id != ''
     runs-on: ubuntu-latest
     timeout-minutes: 75
+    permissions:
+      contents: write # Zenn: the article is pushed to articles/ on the Zenn Connect branch
     concurrency:
       group: publish
       cancel-in-progress: false
@@ -60,11 +69,12 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+      - run: npm ci # zenn-markdown-html for the Zenn render check
       - uses: ruby/setup-ruby@v1
         with:
           ruby-version: "3.3"
-          bundler-cache: true # installs qiita-markdown for the render check
-      - run: bundle exec node src/main.js publish ${{ needs.crawl.outputs.publish_id }}
+          bundler-cache: true # qiita-markdown for the Qiita render check
+      - run: bundle exec node src/main.js publish ${{ needs.crawl.outputs.publish_id }} ${{ needs.crawl.outputs.platform }}
       - uses: actions/upload-artifact@v4
         if: always()
         with:

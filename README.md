@@ -1,6 +1,6 @@
-# hn → Qiita 自動投稿
+# hn → Qiita / Zenn 自動投稿
 
-[Hacker News /newest](https://news.ycombinator.com/newest) を 1 分おきにクローリングして、伸びそうな記事を予測します。points が多い順に 1 日最大 5 件、Qiita 記事を自動で書いて投稿します。
+[Hacker News /newest](https://news.ycombinator.com/newest) を 1 分おきにクローリングして、伸びそうな記事を予測します。points が多い順に Qiita と Zenn へそれぞれ 1 日最大 5 件、記事を自動で書いて投稿します。1 つの HN 記事はどちらか一方にしか投稿しないので、Qiita と Zenn に同じ記事が載ることはありません。
 
 ## 構成
 
@@ -15,18 +15,20 @@ flowchart LR
   P -- アイキャッチ Batch API --> I[Gemini 3.1 Flash Lite Image]
   P -- 画像 --> KV[(Cloudflare KV / R2)]
   KV -.配信.- W
-  P -- Qiita Markdown チェック --> R[qiita-markdown gem]
+  P -- 体裁チェック --> R[qiita-markdown gem / zenn-markdown-html]
   P -- 投稿 --> Q[Qiita API]
+  P -- articles/*.md を push --> Z[Zenn Connect]
 ```
 
 | 処理 | 内容 |
 |---|---|
 | 起動 | Cloudflare Worker の Cron Trigger（毎分）が `crawl.yml` を `workflow_dispatch` で起動します。GitHub の schedule は最短 5 分間隔なので、30 分おきの schedule は予備です |
 | 予測 | `/newest` の最新 60 件のうち D1 にまだ無いものだけを予測します。予測には `gemini-decision-1` の score 型質問（points 帯 6 段階）と、フロントページに載るかの yes/no 質問を使います。結果は D1 の `items` テーブルに保存するので、同じアイテムを 2 回予測することはありません。失敗したときは `gemini-3.5-flash-lite` で予測します |
-| 選定 | 直近 24 時間の候補について現在の points を取り直し、`score = max(実際の points, 予測 points × 鮮度)` で並べます。投稿枠は JST 7/10/12/18/21 時に 1 件ずつ開き、1 日最大 5 件です。実 points が 400 を超えた記事は枠を待たずに投稿します |
+| 選定 | 直近 24 時間の候補について現在の points を取り直し、`score = max(実際の points, 予測 points × 鮮度)` で並べます。投稿枠は Qiita が JST 7/10/12/18/21 時、Zenn が 8/11/13/19/22 時に 1 件ずつ開き、どちらも 1 日最大 5 件です。実 points が 400 を超えた記事は枠を待たずに投稿します。選んだ記事は D1 上で投稿先を 1 つに予約するので、もう一方のプラットフォームに回ることはありません。同じ URL の記事（再投稿など）も 14 日間は選びません |
 | 記事作成 | Antigravity Agent が元記事・HN コメント・Google 検索で調べ、`article.md` と `meta.json` を書きます。必要なら元記事の画像や matplotlib のグラフも作ります |
-| 体裁チェック | ① 自動修正（太字の内側の空白、`**「…」**です` のように描画されない太字、H1、見出しの空白など）→ ② Lint（表の列数、コードブロックや `:::note` の閉じ忘れ、見出しレベルの飛び、画像 URL）→ ③ 本物の Qiita レンダラー（`qiita-markdown` gem）で描画し、太字の数・記号の残り・崩れた表を検出します。問題が残っていればエージェントに差し戻します（最大 2 回）。それでも直らない記事は投稿しません |
+| 体裁チェック | ① 自動修正（太字の内側の空白、`**「…」**です` のように描画されない太字、H1、見出しの空白、`:::note` と `:::message` の相互変換など）→ ② Lint（表の列数、コードブロックや `:::` ブロックの閉じ忘れ、見出しレベルの飛び、画像 URL、Zenn では HTML タグ）→ ③ 各プラットフォームの本物のレンダラー（Qiita は `qiita-markdown` gem、Zenn は `zenn-markdown-html`）で描画し、太字の数・記号の残り・崩れた表を検出します。問題が残っていればエージェントに差し戻します（最大 2 回）。それでも直らない記事は投稿しません |
 | アイキャッチ | 最安の `gemini-3.1-flash-lite-image` を **Batch API**（通常の約半額）で生成します。publish の開始時に投入し、エージェントが記事を書いている間に生成させます。記事完成後に最大 5 分待っても終わっていなければ、画像なしで投稿し、後の crawl 実行で完成した画像を Qiita 記事の先頭に追記します（同期 API は使いません） |
+| Zenn への投稿 | Zenn Connect（GitHub 連携）を使います。Front Matter（title / emoji / type / topics / published）付きの `articles/hn-item-<HN id>.md` を `main` に commit・push すると、Zenn が自動でデプロイします。publish ジョブだけが `contents: write` 権限を持ちます。Zenn では、アイキャッチ画像が間に合わなかった場合は付けません（記事の絵文字がヘッダーになるため） |
 | 画像 | エージェントが作った画像とアイキャッチは Cloudflare KV に保存し、Worker の `https://hn-qiita.<subdomain>.workers.dev/i/...` から配信します。R2 を有効にした場合は、変数 `R2_BUCKET_NAME` を設定すると R2 に保存します |
 
 ## セットアップ
@@ -42,11 +44,15 @@ flowchart LR
 | `CLOUDFLARE_EMAIL` | Cloudflare アカウントのメールアドレス |
 | `GH_DISPATCH_TOKEN` | Worker が workflow を起動するための GitHub fine-grained PAT（このリポジトリのみ、**Actions: Read and write**） |
 
-### 2. デフォルトブランチ
+### 2. Zenn の連携
+
+[Zenn のデプロイ設定](https://zenn.dev/dashboard/deploys) で、このリポジトリ（`narafawn/hn`）とブランチ `main` を連携してください。`main` にブランチ保護を設定している場合は、`github-actions[bot]` が push できるようにしておいてください。
+
+### 3. デフォルトブランチ
 
 `workflow_dispatch` はデフォルトブランチ（`main`）にあるワークフローだけを起動できます。このブランチを `main` にマージしてください。
 
-### 3. `setup` ワークフローを手動実行
+### 4. `setup` ワークフローを手動実行
 
 Actions → setup → Run workflow を実行すると、次の処理が走ります。
 
@@ -70,25 +76,32 @@ Actions → setup → Run workflow を実行すると、次の処理が走りま
 | `IMAGE_MODEL` | `gemini-3.1-flash-lite-image` | アイキャッチの画像モデル（Batch API で実行） |
 | `EYECATCH_WAIT_MIN` | `5` | 記事完成後にアイキャッチを待つ時間（分） |
 | `GENERATE_EYECATCH` | `true` | `false` でアイキャッチを生成しない |
+| `PLATFORMS` | `qiita,zenn` | 投稿先（片方だけにするなら `qiita` や `zenn`） |
+| `ZENN_MAX_POSTS_PER_DAY` | `5` | Zenn の 1 日の最大投稿数（JST） |
+| `ZENN_SLOT_HOURS` | `8,11,13,19,22` | Zenn の投稿枠が開く時刻（JST） |
+| `ZENN_BRANCH` | `main` | Zenn Connect のデプロイ対象ブランチ |
+| `ZENN_USERNAME` | （空） | ログやサマリーに Zenn 記事の URL を出すためのユーザー名 |
+| `ZENN_PUBLISHED` | `true` | `false` にすると下書きとして push |
 
 ## ローカル実行
 
 ```bash
 node src/main.js crawl
-DRY_RUN=1 node src/main.js publish <HN item id>
-node src/main.js lint article.md
+DRY_RUN=1 node src/main.js publish <HN item id> qiita
+DRY_RUN=1 node src/main.js publish <HN item id> zenn
+node src/main.js lint article.md zenn
 npm test
 ```
 
-体裁チェックの描画確認には Ruby と `qiita-markdown` gem を使います（`bundle install`）。
+描画確認には、Qiita 用に Ruby と `qiita-markdown` gem（`bundle install`）、Zenn 用に `zenn-markdown-html`（`npm ci`）を使います。
 
 ## 無料枠の目安
 
 | モデル | 用途 | 使用量の目安 / 無料枠 |
 |---|---|---|
 | Gemini Decision 1 | 予測 | 新着 1〜3 件/分 → 約 2,000〜4,000 RPD / 10K RPD |
-| Antigravity | 記事作成 | 1 記事あたり 1〜3 リクエスト → 最大 15 RPD / 100 RPD |
+| Antigravity | 記事作成 | 1 記事あたり 1〜3 リクエスト × 最大 10 記事 → 最大 30 RPD / 100 RPD |
 | Gemini 3.5 Flash Lite | 予測のフォールバック | 失敗時のみ |
-| Gemini 3.1 Flash Lite Image（Batch） | アイキャッチ | 1 日最大 5 枚（Batch API で約半額） |
+| Gemini 3.1 Flash Lite Image（Batch） | アイキャッチ | 1 日最大 10 枚（Batch API で約半額） |
 
 リポジトリが public なら、GitHub Actions の実行時間は無料です。private にすると毎分の実行で無料枠をすぐに使い切るので注意してください。

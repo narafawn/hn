@@ -1,6 +1,7 @@
 // Entry point.
-//   node src/main.js crawl          crawl /newest, predict points, store in D1, pick a story to publish
-//   node src/main.js publish <id>   generate the article with the Antigravity agent and post it to Qiita
+//   node src/main.js crawl                  crawl /newest, predict points, store in D1, pick a story + platform
+//   node src/main.js publish <id> [platform] generate the article with the Antigravity agent and post it
+//                                           to Qiita (default) or Zenn
 //   node src/main.js setup          create D1/KV, apply schema, write worker/wrangler.toml
 //   node src/main.js lint <file>    autofix + lint + render-check a markdown file
 import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
@@ -11,6 +12,7 @@ import { predict } from './predict.js';
 import { eyecatchLine, generateArticle, startEyecatch } from './article.js';
 import { getImageBatch } from './gemini.js';
 import { postItem, prependToItem } from './qiita.js';
+import { publishZenn } from './zenn.js';
 import { autofix, lint, renderCheck } from './lint.js';
 
 const now = () => Math.floor(Date.now() / 1000);
@@ -61,8 +63,44 @@ async function crawl() {
   await attachPendingEyecatches().catch((e) => console.warn(`eyecatch attach: ${e.message}`));
 
   // 4. choose what to publish
-  const id = await select();
-  output('publish_id', id || '');
+  const picked = await select();
+  output('publish_id', picked?.id || '');
+  output('platform', picked?.platform || '');
+}
+
+const PLATFORM_LIMITS = {
+  qiita: { max: config.maxPostsPerDay, slots: config.slotHours },
+  zenn: { max: config.zennMaxPostsPerDay, slots: config.zennSlotHours },
+};
+
+/** Normalized URL used to avoid publishing the same news twice (e.g. resubmissions, Qiita vs Zenn). */
+function urlKey(url) {
+  if (!url) return null;
+  try {
+    const u = new URL(url);
+    return (u.hostname.replace(/^www\./, '') + u.pathname.replace(/\/+$/, '')).toLowerCase();
+  } catch {
+    return null;
+  }
+}
+
+/** Which platform may publish now? Returns { platform, instantOnly } list in priority order. */
+async function openPlatforms(dayStart) {
+  const counts = await sql(`SELECT COALESCE(platform,'qiita') AS p, COUNT(*) AS n FROM items
+                            WHERE (status='posted' AND posted_at >= ?) OR status='generating' GROUP BY 1`, [dayStart]);
+  const count = Object.fromEntries(counts.map((r) => [r.p, r.n]));
+  const hour = jstHour();
+  const res = [];
+  for (const platform of config.platforms) {
+    const lim = PLATFORM_LIMITS[platform];
+    if (!lim) continue;
+    const n = count[platform] || 0;
+    if (n >= lim.max) continue;
+    const slotsOpen = lim.slots.filter((h) => h <= hour).length;
+    res.push({ platform, n, slotOpen: n < slotsOpen });
+  }
+  console.log(`platforms: ${res.map((r) => `${r.platform}(posted ${r.n}${r.slotOpen ? ', slot open' : ''})`).join(' ') || 'none (daily limits reached)'}`);
+  return res.sort((a, b) => Number(b.slotOpen) - Number(a.slotOpen));
 }
 
 async function select() {
@@ -70,15 +108,17 @@ async function select() {
   // Recover items stuck in "generating" (cancelled jobs etc.)
   await sql("UPDATE items SET status='failed', error='stale generating' WHERE status='generating' AND points_at < ?", [t - 90 * 60]);
 
-  const dayStart = jstDayStart();
-  const [{ n: postedToday }] = await sql("SELECT COUNT(*) AS n FROM items WHERE (status='posted' AND posted_at >= ?) OR status='generating'", [dayStart]);
-  if (postedToday >= config.maxPostsPerDay) return console.log(`daily limit reached (${postedToday})`);
-  const slotsOpen = config.slotHours.filter((h) => h <= jstHour()).length;
+  const platforms = await openPlatforms(jstDayStart());
+  if (!platforms.length) return;
 
   const rows = await sql(`SELECT * FROM items WHERE status IN ('new','failed') AND attempts < ? AND hn_time >= ?
                           ORDER BY MAX(COALESCE(predicted,0), COALESCE(points,0)) DESC LIMIT 30`,
   [config.maxAttempts, t - config.candidateWindowHours * 3600]);
   if (!rows.length) return;
+
+  // Same news already published (or being written) on any platform -> skip.
+  const done = new Set((await sql("SELECT url FROM items WHERE status IN ('posted','generating') AND url IS NOT NULL AND hn_time >= ?", [t - 14 * 86400]))
+    .map((r) => urlKey(r.url)).filter(Boolean));
 
   // Refresh actual points for the candidates.
   const live = await pool(rows, 10, (r) => item(r.id));
@@ -86,6 +126,7 @@ async function select() {
   await pool(rows, 5, async (r, i) => {
     const s = live[i];
     if (!s || s.error || s.dead || s.deleted) return;
+    if (done.has(urlKey(r.url))) return;
     const ageH = (t - r.hn_time) / 3600;
     // Trust the prediction while the story is young, then the real points.
     const score = Math.max(s.score || 0, (r.predicted || 0) * Math.max(0, 1 - ageH / 4));
@@ -98,17 +139,20 @@ async function select() {
   const best = scored[0];
   if (!best || best.score < config.minScore) return console.log('no candidate above MIN_SCORE');
   const instant = best.points >= config.instantPublishPoints;
-  if (postedToday >= slotsOpen && !instant) return console.log(`waiting for next slot (posted ${postedToday}, open slots ${slotsOpen})`);
+  const target = platforms.find((p) => p.slotOpen || instant);
+  if (!target) return console.log('waiting for next slot');
 
-  const claimed = await sql("UPDATE items SET status='generating', attempts=attempts+1, points_at=? WHERE id=? AND status IN ('new','failed') RETURNING id", [t, best.id]);
+  // One story -> one platform: the claim makes sure it is never written for the other one.
+  const claimed = await sql("UPDATE items SET status='generating', platform=?, attempts=attempts+1, points_at=? WHERE id=? AND status IN ('new','failed') RETURNING id",
+    [target.platform, t, best.id]);
   if (!claimed.length) return;
-  console.log(`selected ${best.id} (score ${Math.round(best.score)}, points ${best.points}) "${best.title}"`);
-  summary(`Selected [${best.title}](https://news.ycombinator.com/item?id=${best.id}) score=${Math.round(best.score)}`);
-  return best.id;
+  console.log(`selected ${best.id} for ${target.platform} (score ${Math.round(best.score)}, points ${best.points}) "${best.title}"`);
+  summary(`Selected [${best.title}](https://news.ycombinator.com/item?id=${best.id}) for ${target.platform}, score=${Math.round(best.score)}`);
+  return { id: best.id, platform: target.platform };
 }
 
 async function attachPendingEyecatches() {
-  const rows = await sql("SELECT id, qiita_id, eyecatch_batch FROM items WHERE eyecatch_batch IS NOT NULL AND status='posted' AND posted_at >= ?", [now() - 3 * 86400]);
+  const rows = await sql("SELECT id, qiita_id, eyecatch_batch FROM items WHERE eyecatch_batch IS NOT NULL AND status='posted' AND qiita_id IS NOT NULL AND posted_at >= ?", [now() - 3 * 86400]);
   for (const r of rows) {
     const b = await getImageBatch(r.eyecatch_batch);
     if (b.state === 'pending') continue;
@@ -122,36 +166,46 @@ async function attachPendingEyecatches() {
   }
 }
 
-async function publish(id) {
-  if (!id) throw new Error('usage: publish <hn id>');
+async function publish(id, platform = 'qiita') {
+  if (!id) throw new Error('usage: publish <hn id> [qiita|zenn]');
   const story = await item(id);
   try {
+    const [row] = await sql('SELECT status, platform FROM items WHERE id=?', [id]);
+    if (row?.status === 'posted') throw new Error(`${id} is already posted on ${row.platform}`);
+    if (row?.platform && row.platform !== platform) throw new Error(`${id} is reserved for ${row.platform}`);
     // Submitted first so the (cheap, asynchronous) image batch runs while the agent writes.
     const eyecatchBatch = await startEyecatch(story);
-    const article = await generateArticle(story, { eyecatchBatch });
+    const article = await generateArticle(story, { eyecatchBatch, platform });
     mkdirSync('out', { recursive: true });
-    writeFileSync(`out/${id}.md`, `# ${article.title}\n\ntags: ${article.tags.join(', ')}\n\n${article.body}`);
+    writeFileSync(`out/${id}-${platform}.md`, `# ${article.title}\n\n${article.emoji} tags: ${article.tags.join(', ')}\n\n${article.body}`);
     if (config.dryRun) {
       console.log('DRY_RUN: not posting');
-      await sql("UPDATE items SET status='new', error='dry run' WHERE id=?", [id]);
+      await sql("UPDATE items SET status='new', platform=NULL, error='dry run' WHERE id=?", [id]);
       return;
     }
-    const posted = await postItem(article);
-    await sql("UPDATE items SET status='posted', qiita_id=?, qiita_url=?, posted_at=?, error=NULL, eyecatch_batch=? WHERE id=?",
-      [posted.id, posted.url, now(), article.pendingEyecatch, id]);
-    if (article.pendingEyecatch) console.log('eyecatch still generating; it will be added to the article by a later crawl run');
-    console.log(`posted: ${posted.url}`);
-    summary(`Posted: [${article.title}](${posted.url})`);
+    let url;
+    if (platform === 'zenn') {
+      ({ url } = await publishZenn(id, article));
+      await sql("UPDATE items SET status='posted', post_url=?, posted_at=?, error=NULL WHERE id=?", [url, now(), id]);
+    } else {
+      const posted = await postItem(article);
+      url = posted.url;
+      await sql("UPDATE items SET status='posted', qiita_id=?, qiita_url=?, post_url=?, posted_at=?, error=NULL, eyecatch_batch=? WHERE id=?",
+        [posted.id, posted.url, posted.url, now(), article.pendingEyecatch, id]);
+      if (article.pendingEyecatch) console.log('eyecatch still generating; it will be added to the article by a later crawl run');
+    }
+    console.log(`posted to ${platform}: ${url}`);
+    summary(`Posted to ${platform}: [${article.title}](${url})`);
   } catch (e) {
     await sql("UPDATE items SET status='failed', error=? WHERE id=?", [String(e.message).slice(0, 2000), id]).catch(() => {});
     throw e;
   }
 }
 
-function lintFile(file) {
-  const md = autofix(readFileSync(file, 'utf8'));
+function lintFile(file, platform = 'qiita') {
+  const md = autofix(readFileSync(file, 'utf8'), platform);
   writeFileSync(file, md);
-  const problems = [...lint(md), ...(renderCheck(md)?.problems || [])];
+  const problems = [...lint(md, platform), ...(renderCheck(md, platform)?.problems || [])];
   console.log(problems.length ? `- ${problems.join('\n- ')}` : 'OK');
   process.exitCode = problems.length ? 1 : 0;
 }
@@ -162,10 +216,10 @@ async function setupCmd() {
   console.log('wrote worker/wrangler.toml');
 }
 
-const [cmd, arg] = process.argv.slice(2);
-const commands = { crawl, setup: setupCmd, publish: () => publish(Number(arg)), lint: () => lintFile(arg) };
+const [cmd, arg, arg2] = process.argv.slice(2);
+const commands = { crawl, setup: setupCmd, publish: () => publish(Number(arg), arg2 || 'qiita'), lint: () => lintFile(arg, arg2 || 'qiita') };
 if (!commands[cmd]) {
-  console.error('usage: node src/main.js crawl | publish <id> | lint <file>');
+  console.error('usage: node src/main.js crawl | publish <id> [qiita|zenn] | lint <file> [qiita|zenn] | setup');
   process.exit(2);
 }
 await commands[cmd]();
