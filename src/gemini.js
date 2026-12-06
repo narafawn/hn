@@ -29,17 +29,45 @@ export async function generateJson(model, prompt, schema) {
   return JSON.parse(text);
 }
 
-/** Generate one image. Returns { bytes: Buffer, mimeType } or null. */
-export async function generateImage(prompt, aspectRatio = '16:9') {
-  if (!config.imageKey) return null;
-  const res = await call(`/models/${config.imageModel}:generateContent`, {
-    contents: [{ role: 'user', parts: [{ text: prompt }] }],
-    generationConfig: { responseModalities: ['IMAGE'], imageConfig: { aspectRatio } },
-  }, { key: config.imageKey, timeoutMs: 180_000 });
-  const part = res.candidates?.[0]?.content?.parts?.find((p) => p.inlineData || p.inline_data);
-  const data = part?.inlineData || part?.inline_data;
-  if (!data) return null;
-  return { bytes: Buffer.from(data.data, 'base64'), mimeType: data.mimeType || data.mime_type || 'image/png' };
+// ---------------------------------------------------- Image (Batch API)
+// The Batch API costs about half as much as a normal generateContent call, but it runs asynchronously.
+
+const imageRequest = (prompt, aspectRatio) => ({
+  contents: [{ role: 'user', parts: [{ text: prompt }] }],
+  generationConfig: { responseModalities: ['IMAGE'], imageConfig: { aspectRatio } },
+});
+
+/** Submit an image generation batch. Returns the batch name ("batches/..."). */
+export async function submitImageBatch(prompt, { aspectRatio = '16:9', displayName = 'hn-qiita' } = {}) {
+  const res = await call(`/models/${config.imageModel}:batchGenerateContent`, {
+    batch: {
+      display_name: displayName,
+      input_config: { requests: { requests: [{ request: imageRequest(prompt, aspectRatio), metadata: { key: 'image' } }] } },
+    },
+  }, { key: config.imageKey });
+  return res.name;
+}
+
+function imageFromResponse(response) {
+  const parts = response?.candidates?.[0]?.content?.parts || [];
+  const data = parts.map((p) => p.inlineData || p.inline_data).find(Boolean);
+  return data ? { bytes: Buffer.from(data.data, 'base64'), mimeType: data.mimeType || data.mime_type || 'image/png' } : null;
+}
+
+/**
+ * Check a batch. Returns { state: 'pending' } | { state: 'done', image } | { state: 'failed', error }.
+ */
+export async function getImageBatch(name) {
+  const b = await call(`/${name}`, null, { key: config.imageKey, method: 'GET' });
+  const state = b.metadata?.state || b.state || '';
+  if (!b.done && !/SUCCEEDED|FAILED|CANCELLED|EXPIRED/.test(state)) return { state: 'pending' };
+  if (!/SUCCEEDED/.test(state) && !b.response) return { state: 'failed', error: `${state} ${JSON.stringify(b.error || '')}` };
+  const out = b.response || b.metadata?.output || {};
+  const list = out.inlinedResponses?.inlinedResponses || out.inlinedResponses || [];
+  const first = Array.isArray(list) ? list[0] : null;
+  if (first?.error) return { state: 'failed', error: JSON.stringify(first.error) };
+  const image = imageFromResponse(first?.response);
+  return image ? { state: 'done', image } : { state: 'failed', error: 'no image in batch response' };
 }
 
 // ------------------------------------------------------ Interactions (agent)

@@ -14,3 +14,27 @@ export async function postItem({ title, body, tags }) {
   }, { retries: 0, label: 'qiita post' }); // no retry: avoid duplicate posts
   return json(res, 'qiita post');
 }
+
+async function api(path, opts = {}) {
+  need('qiitaToken');
+  const res = await fetchRetry(`https://qiita.com/api/v2${path}`, {
+    ...opts,
+    headers: { Authorization: `Bearer ${config.qiitaToken}`, 'Content-Type': 'application/json' },
+  }, { retries: 2, label: `qiita ${path}` });
+  return json(res, `qiita ${path}`);
+}
+
+/** Put a line (e.g. the eyecatch image) at the top of an existing article. */
+export async function prependToItem(id, line) {
+  const item = await api(`/items/${id}`);
+  if (item.body.includes(line)) return item;
+  return api(`/items/${id}`, {
+    method: 'PATCH',
+    body: JSON.stringify({
+      title: item.title,
+      body: `${line}\n\n${item.body}`,
+      tags: item.tags.map((t) => ({ name: t.name, versions: t.versions || [] })),
+      private: item.private,
+    }),
+  });
+}

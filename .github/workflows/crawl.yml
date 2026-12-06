@@ -26,6 +26,9 @@ env:
   DRY_RUN: ${{ vars.DRY_RUN }}
   QIITA_PRIVATE: ${{ vars.QIITA_PRIVATE }}
   R2_BUCKET_NAME: ${{ vars.R2_BUCKET_NAME }}
+  IMAGE_MODEL: ${{ vars.IMAGE_MODEL }}
+  EYECATCH_WAIT_MIN: ${{ vars.EYECATCH_WAIT_MIN }}
+  GENERATE_EYECATCH: ${{ vars.GENERATE_EYECATCH }}
 
 jobs:
   crawl:

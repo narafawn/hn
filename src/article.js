@@ -1,9 +1,9 @@
 // Article generation with the Antigravity agent, image hosting on R2, and Qiita formatting checks.
 import { createHash } from 'node:crypto';
-import { config } from './config.js';
 import { putImage } from './cloudflare.js';
-import { downloadEnvFile, generateImage, runAgent } from './gemini.js';
-import { hnUrl } from './hn.js';
+import { config, sleep } from './config.js';
+import { downloadEnvFile, getImageBatch, runAgent, submitImageBatch } from './gemini.js';
+import { domainOf, hnUrl } from './hn.js';
 import { autofix, lint, renderCheck } from './lint.js';
 
 const QIITA_RULES = `
@@ -57,7 +57,7 @@ ${extra}
 ${QIITA_RULES}
 # 出力（必ずこのファイル名で保存）
 - workspace/article.md : 記事本文（Markdown。タイトルは含めない）
-- workspace/meta.json : {"title": "記事タイトル", "tags": ["タグ1", "タグ2", ...], "images": ["images/xxx.png", ...], "eyecatch_prompt": "記事冒頭に置くアイキャッチ画像を生成するための英語プロンプト（文字を含まない抽象的・象徴的なイラスト）"}
+- workspace/meta.json : {"title": "記事タイトル", "tags": ["タグ1", "タグ2", ...], "images": ["images/xxx.png", ...]}
   - tags は Qiita で人気のある既存タグを 3〜5 個（例: Python, JavaScript, AI, 機械学習, セキュリティ, Linux, Rust, Go, 初心者, 個人開発 など）。空白を含めない。
   - images には article.md で参照した画像ファイルのパスをすべて列挙する。
 
@@ -99,18 +99,44 @@ async function hostImages(md, meta, environmentId, storyId) {
   return md;
 }
 
-async function addEyecatch(md, meta, storyId) {
-  if (!config.generateEyecatch || !config.imageKey) return md;
+// ----------------------------------------------------------- eyecatch
+// Generated with the cheapest image model through the Batch API (about half price). The batch is submitted
+// before the agent starts, so it usually finishes while the article is being written.
+
+/** Submit the eyecatch batch for a story. Returns the batch name or null. */
+export async function startEyecatch(story) {
+  if (!config.generateEyecatch || !config.imageKey) return null;
   try {
-    const prompt = `${meta.eyecatch_prompt || `Abstract tech illustration about: ${meta.title}`}. Wide 16:9 blog header illustration, clean modern flat design, vivid but tasteful colors, no text, no letters, no logos, no watermark.`;
-    const img = await generateImage(prompt);
-    if (!img) return md;
-    const ext = img.mimeType.includes('jpeg') ? 'jpg' : 'png';
-    const url = await putImage(`hn/${storyId}/eyecatch.${ext}`, img.bytes, img.mimeType);
-    return `![アイキャッチ](${url})\n\n${md}`;
+    const prompt = `Editorial header illustration for a Japanese tech blog article about this Hacker News story: "${story.title}"${story.url ? ` (${domainOf(story.url)})` : ''}. `
+      + 'Symbolic, abstract, clean modern flat design, vivid but tasteful colors, wide 16:9 composition. No text, no letters, no logos, no watermark.';
+    const name = await submitImageBatch(prompt, { displayName: `hn-${story.id}` });
+    console.log(`eyecatch batch submitted: ${name}`);
+    return name;
   } catch (e) {
-    console.warn(`eyecatch skipped: ${e.message}`);
-    return md;
+    console.warn(`eyecatch batch not submitted: ${e.message}`);
+    return null;
+  }
+}
+
+/** Upload a finished eyecatch and return the Markdown line. */
+export async function eyecatchLine(storyId, image) {
+  const ext = image.mimeType.includes('jpeg') ? 'jpg' : image.mimeType.includes('webp') ? 'webp' : 'png';
+  const url = await putImage(`hn/${storyId}/eyecatch.${ext}`, image.bytes, image.mimeType);
+  return `![アイキャッチ](${url})`;
+}
+
+/** Poll the batch for up to `minutes`. Returns the image, 'pending' or null (failed). */
+async function waitEyecatch(name, minutes) {
+  const deadline = Date.now() + minutes * 60_000;
+  for (;;) {
+    const r = await getImageBatch(name).catch((e) => ({ state: 'pending', error: e.message }));
+    if (r.state === 'done') return r.image;
+    if (r.state === 'failed') {
+      console.warn(`eyecatch batch failed: ${r.error}`);
+      return null;
+    }
+    if (Date.now() > deadline) return 'pending';
+    await sleep(20_000);
   }
 }
 
@@ -129,7 +155,7 @@ function normalizeTags(tags) {
 }
 
 /** Generate a ready-to-post article: { title, body, tags }. */
-export async function generateArticle(story, { extra = '' } = {}) {
+export async function generateArticle(story, { extra = '', eyecatchBatch = null } = {}) {
   let run = await runAgent(articlePrompt(story, extra));
   let out;
   try {
@@ -154,7 +180,12 @@ export async function generateArticle(story, { extra = '' } = {}) {
   }
 
   md = await hostImages(md, out.meta, run.environmentId, story.id);
-  md = await addEyecatch(md, out.meta, story.id);
+  let pendingEyecatch = null;
+  if (eyecatchBatch) {
+    const img = await waitEyecatch(eyecatchBatch, config.eyecatchWaitMin);
+    if (img === 'pending') pendingEyecatch = eyecatchBatch; // attached later by the crawl job
+    else if (img) md = `${await eyecatchLine(story.id, img).catch(() => '')}\n\n${md}`;
+  }
   md = autofix(md);
   if (!/news\.ycombinator\.com\/item\?id=/.test(md)) md += `\n## 参考リンク\n\n- [Hacker News のスレッド](${hnUrl(story.id)})\n`;
 
@@ -162,5 +193,5 @@ export async function generateArticle(story, { extra = '' } = {}) {
   if (final.length) throw new Error(`Article still has formatting problems:\n- ${final.join('\n- ')}`);
 
   const title = String(out.meta.title || story.title).trim().slice(0, 255);
-  return { title, body: md, tags: normalizeTags(out.meta.tags) };
+  return { title, body: md, tags: normalizeTags(out.meta.tags), pendingEyecatch };
 }

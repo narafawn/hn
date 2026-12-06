@@ -8,8 +8,9 @@ import { config, jstDayStart, jstHour } from './config.js';
 import { setup, sql } from './cloudflare.js';
 import { item, newestIds, pool, user } from './hn.js';
 import { predict } from './predict.js';
-import { generateArticle } from './article.js';
-import { postItem } from './qiita.js';
+import { eyecatchLine, generateArticle, startEyecatch } from './article.js';
+import { getImageBatch } from './gemini.js';
+import { postItem, prependToItem } from './qiita.js';
 import { autofix, lint, renderCheck } from './lint.js';
 
 const now = () => Math.floor(Date.now() / 1000);
@@ -56,7 +57,10 @@ async function crawl() {
     });
   }
 
-  // 3. choose what to publish
+  // 3. attach eyecatch images whose batch finished after the article was posted
+  await attachPendingEyecatches().catch((e) => console.warn(`eyecatch attach: ${e.message}`));
+
+  // 4. choose what to publish
   const id = await select();
   output('publish_id', id || '');
 }
@@ -103,11 +107,28 @@ async function select() {
   return best.id;
 }
 
+async function attachPendingEyecatches() {
+  const rows = await sql("SELECT id, qiita_id, eyecatch_batch FROM items WHERE eyecatch_batch IS NOT NULL AND status='posted' AND posted_at >= ?", [now() - 3 * 86400]);
+  for (const r of rows) {
+    const b = await getImageBatch(r.eyecatch_batch);
+    if (b.state === 'pending') continue;
+    if (b.state === 'done') {
+      await prependToItem(r.qiita_id, await eyecatchLine(r.id, b.image));
+      console.log(`eyecatch attached to qiita item ${r.qiita_id}`);
+    } else {
+      console.warn(`eyecatch batch for ${r.id} failed: ${b.error}`);
+    }
+    await sql('UPDATE items SET eyecatch_batch=NULL WHERE id=?', [r.id]);
+  }
+}
+
 async function publish(id) {
   if (!id) throw new Error('usage: publish <hn id>');
   const story = await item(id);
   try {
-    const article = await generateArticle(story);
+    // Submitted first so the (cheap, asynchronous) image batch runs while the agent writes.
+    const eyecatchBatch = await startEyecatch(story);
+    const article = await generateArticle(story, { eyecatchBatch });
     mkdirSync('out', { recursive: true });
     writeFileSync(`out/${id}.md`, `# ${article.title}\n\ntags: ${article.tags.join(', ')}\n\n${article.body}`);
     if (config.dryRun) {
@@ -116,7 +137,9 @@ async function publish(id) {
       return;
     }
     const posted = await postItem(article);
-    await sql("UPDATE items SET status='posted', qiita_id=?, qiita_url=?, posted_at=?, error=NULL WHERE id=?", [posted.id, posted.url, now(), id]);
+    await sql("UPDATE items SET status='posted', qiita_id=?, qiita_url=?, posted_at=?, error=NULL, eyecatch_batch=? WHERE id=?",
+      [posted.id, posted.url, now(), article.pendingEyecatch, id]);
+    if (article.pendingEyecatch) console.log('eyecatch still generating; it will be added to the article by a later crawl run');
     console.log(`posted: ${posted.url}`);
     summary(`Posted: [${article.title}](${posted.url})`);
   } catch (e) {

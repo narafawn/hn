@@ -20,3 +20,5 @@ CREATE TABLE IF NOT EXISTS items (
 );
 CREATE INDEX IF NOT EXISTS idx_items_status_time ON items(status, hn_time);
 CREATE INDEX IF NOT EXISTS idx_items_posted_at ON items(posted_at);
+-- migrations (errors such as "duplicate column" are ignored by `setup`)
+ALTER TABLE items ADD COLUMN eyecatch_batch TEXT;

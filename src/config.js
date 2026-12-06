@@ -49,8 +49,12 @@ export const config = {
   agent: env.ANTIGRAVITY_AGENT || 'antigravity-preview-09-2026',
   agentTimeoutMin: num(env.AGENT_TIMEOUT_MIN, 40),
   fixRounds: num(env.FIX_ROUNDS, 2),
-  imageModel: env.IMAGE_MODEL || 'gemini-3.1-flash-image',
+  // Cheapest Gemini image model, requested through the Batch API (about half the price).
+  imageModel: env.IMAGE_MODEL || 'gemini-3.1-flash-lite-image',
   generateEyecatch: bool(env.GENERATE_EYECATCH, true),
+  // How long to wait for the image batch after the article is written. If the batch is not done
+  // by then, the article is posted without it and the image is added later by the crawl job.
+  eyecatchWaitMin: num(env.EYECATCH_WAIT_MIN, 5),
 
   // --- qiita ---------------------------------------------------------------
   qiitaPrivate: bool(env.QIITA_PRIVATE, false),
