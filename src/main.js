@@ -189,7 +189,7 @@ async function select() {
     if (done.has(urlKey(r.url))) return;
     const ageH = (t - r.hn_time) / 3600;
     // Trust the prediction while the story is young, then the real points.
-    const score = Math.max(s.score || 0, (r.predicted || 0) * Math.max(0, 1 - ageH / 4));
+    const score = Math.max(s.score || 0, (r.predicted || 0) * config.predictionWeight * Math.max(0, 1 - ageH / 4));
     scored.push({ ...r, points: s.score || 0, score });
     await sql('UPDATE items SET points=?, points_at=? WHERE id=? AND status IN (\'new\',\'failed\')', [s.score || 0, t, r.id]);
   });

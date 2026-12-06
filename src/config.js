@@ -44,7 +44,12 @@ export const config = {
   // Candidate window: stories submitted within the last N hours.
   candidateWindowHours: num(env.CANDIDATE_WINDOW_HOURS, 24),
   // Minimum score (max of predicted & actual points) required to publish.
-  minScore: num(env.MIN_SCORE, 80),
+  // Only important stories are posted: on a typical day about 15 HN stories pass 300 points and the
+  // 30th best has ~200. Days without such stories get fewer posts (or none).
+  minScore: num(env.MIN_SCORE, 300),
+  // The prediction alone is weak (Decision 1 over-predicts ~4x and even its top predictions have a
+  // median of ~5 real points), so it only counts at this weight; real points decide.
+  predictionWeight: num(env.PREDICTION_WEIGHT, 0.25),
   // Publish immediately (outside slots) when actual points reach this value.
   instantPublishPoints: num(env.INSTANT_PUBLISH_POINTS, 400),
   maxAttempts: num(env.MAX_ATTEMPTS, 2),
