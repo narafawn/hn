@@ -21,11 +21,14 @@ env:
   CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
   # Optional tuning via repository variables (Settings > Secrets and variables > Actions > Variables)
   MAX_POSTS_PER_DAY: ${{ vars.MAX_POSTS_PER_DAY }}
-  SLOT_HOURS: ${{ vars.SLOT_HOURS }}
   MIN_SCORE: ${{ vars.MIN_SCORE }}
   PREDICTION_WEIGHT: ${{ vars.PREDICTION_WEIGHT }}
   MIN_POST_GAP_MIN: ${{ vars.MIN_POST_GAP_MIN }}
-  INSTANT_PUBLISH_POINTS: ${{ vars.INSTANT_PUBLISH_POINTS }}
+  ACTIVE_HOURS: ${{ vars.ACTIVE_HOURS }}
+  EARLY_MAX_AGE_H: ${{ vars.EARLY_MAX_AGE_H }}
+  EARLY_COMMENTS: ${{ vars.EARLY_COMMENTS }}
+  EARLY_POINTS: ${{ vars.EARLY_POINTS }}
+  WATCH_TOP: ${{ vars.WATCH_TOP }}
   DRY_RUN: ${{ vars.DRY_RUN }}
   QIITA_PRIVATE: ${{ vars.QIITA_PRIVATE }}
   R2_BUCKET_NAME: ${{ vars.R2_BUCKET_NAME }}
@@ -34,12 +37,10 @@ env:
   GENERATE_EYECATCH: ${{ vars.GENERATE_EYECATCH }}
   PLATFORMS: ${{ vars.PLATFORMS }}
   ZENN_MAX_POSTS_PER_DAY: ${{ vars.ZENN_MAX_POSTS_PER_DAY }}
-  ZENN_SLOT_HOURS: ${{ vars.ZENN_SLOT_HOURS }}
   ZENN_BRANCH: ${{ vars.ZENN_BRANCH }}
   ZENN_USERNAME: ${{ vars.ZENN_USERNAME }}
   ZENN_PUBLISHED: ${{ vars.ZENN_PUBLISHED }}
   NOTE_MAX_POSTS_PER_DAY: ${{ vars.NOTE_MAX_POSTS_PER_DAY }}
-  NOTE_SLOT_HOURS: ${{ vars.NOTE_SLOT_HOURS }}
   NOTE_PUBLISH: ${{ vars.NOTE_PUBLISH }}
 
 jobs:

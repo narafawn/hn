@@ -8,6 +8,11 @@ export async function newestIds(limit) {
   return ids.slice(0, limit);
 }
 
+export async function topIds(limit) {
+  const ids = await json(await fetchRetry(`${FB}/topstories.json`), 'hn topstories');
+  return ids.slice(0, limit);
+}
+
 export async function item(id) {
   return json(await fetchRetry(`${FB}/item/${id}.json`, {}, { label: `hn item ${id}` }), `hn item ${id}`);
 }

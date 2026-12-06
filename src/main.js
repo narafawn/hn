@@ -7,7 +7,7 @@
 import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { config, jstDayStart, jstHour } from './config.js';
 import { setup, sql } from './cloudflare.js';
-import { item, newestIds, pool, user } from './hn.js';
+import { item, newestIds, pool, topIds, user } from './hn.js';
 import { predict } from './predict.js';
 import { eyecatchLine, generateArticle, startEyecatch } from './article.js';
 import { getImageBatch } from './gemini.js';
@@ -16,6 +16,7 @@ import { publishZenn } from './zenn.js';
 import { publishNote } from './note.js';
 import { autofix, lint, renderCheck } from './lint.js';
 import { guardPost } from './guard.js';
+import { scoreOf } from './score.js';
 
 const now = () => Math.floor(Date.now() / 1000);
 
@@ -121,9 +122,9 @@ async function recordFinalPoints() {
 }
 
 const PLATFORM_LIMITS = {
-  qiita: { max: config.maxPostsPerDay, slots: config.slotHours },
-  zenn: { max: config.zennMaxPostsPerDay, slots: config.zennSlotHours },
-  note: { max: config.noteMaxPostsPerDay, slots: config.noteSlotHours },
+  qiita: { max: config.maxPostsPerDay },
+  zenn: { max: config.zennMaxPostsPerDay },
+  note: { max: config.noteMaxPostsPerDay },
 };
 
 /** Normalized URL used to avoid publishing the same news twice (e.g. resubmissions, Qiita vs Zenn). */
@@ -137,14 +138,13 @@ function urlKey(url) {
   }
 }
 
-/** Which platform may publish now? Returns { platform, instantOnly } list in priority order. */
+/** Platforms that may publish now (daily limit, gap since the last post), fewest posts today first. */
 async function openPlatforms(dayStart) {
   const counts = await sql(`SELECT COALESCE(platform,'qiita') AS p, COUNT(*) AS n FROM items
                             WHERE (status='posted' AND posted_at >= ?) OR status='generating' GROUP BY 1`, [dayStart]);
   const count = Object.fromEntries(counts.map((r) => [r.p, r.n]));
   const lastRows = await sql("SELECT COALESCE(platform,'qiita') AS p, MAX(posted_at) AS t FROM items WHERE status='posted' GROUP BY 1");
   const last = Object.fromEntries(lastRows.map((r) => [r.p, r.t || 0]));
-  const hour = jstHour();
   const res = [];
   for (const platform of config.platforms) {
     const lim = PLATFORM_LIMITS[platform];
@@ -152,11 +152,10 @@ async function openPlatforms(dayStart) {
     const n = count[platform] || 0;
     if (n >= lim.max) continue;
     if (now() - (last[platform] || 0) < config.minPostGapMin * 60) continue;
-    const slotsOpen = lim.slots.filter((h) => h <= hour).length;
-    res.push({ platform, n, slotOpen: n < slotsOpen });
+    res.push({ platform, n });
   }
-  console.log(`platforms: ${res.map((r) => `${r.platform}(posted ${r.n}${r.slotOpen ? ', slot open' : ''})`).join(' ') || 'none (daily limits reached)'}`);
-  return res.sort((a, b) => Number(b.slotOpen) - Number(a.slotOpen));
+  console.log(`platforms open: ${res.map((r) => `${r.platform}(${r.n} today)`).join(' ') || 'none (daily limit or gap)'}`);
+  return res.sort((x, y) => x.n - y.n);
 }
 
 async function select() {
@@ -169,39 +168,56 @@ async function select() {
   const busy = await sql("SELECT id, platform FROM items WHERE status='generating' LIMIT 1");
   if (busy.length) return console.log(`article ${busy[0].id} (${busy[0].platform}) is still being written; not selecting another`);
 
+  const hour = jstHour();
+  const [from, to] = config.activeHours;
+  if (hour < from || hour >= to) return console.log(`outside posting hours ${from}-${to} JST`);
   const platforms = await openPlatforms(jstDayStart());
   if (!platforms.length) return;
 
-  const rows = await sql(`SELECT * FROM items WHERE status IN ('new','failed') AND attempts < ? AND hn_time >= ?
-                          ORDER BY MAX(COALESCE(predicted,0), COALESCE(points,0)) DESC LIMIT 30`,
-  [config.maxAttempts, t - config.candidateWindowHours * 3600]);
-  if (!rows.length) return;
+  // Candidates: the HN front page (stories rising now, whatever was predicted) + the best predictions.
+  const top = await topIds(config.watchTop).catch((e) => (console.warn(`topstories: ${e.message}`), []));
+  const predictedRows = await sql(`SELECT id FROM items WHERE status IN ('new','failed') AND attempts < ? AND hn_time >= ?
+                                   ORDER BY COALESCE(predicted,0) DESC LIMIT 30`, [config.maxAttempts, t - config.candidateWindowHours * 3600]);
+  const ids = [...new Set([...top, ...predictedRows.map((r) => r.id)])];
+  const rowsById = new Map();
+  for (let i = 0; i < ids.length; i += 90) {
+    const part = ids.slice(i, i + 90);
+    for (const r of await sql(`SELECT * FROM items WHERE id IN (${part.map(() => '?').join(',')})`, part)) rowsById.set(r.id, r);
+  }
 
   // Same news already published (or being written) on any platform -> skip.
   const done = new Set((await sql("SELECT url FROM items WHERE status IN ('posted','generating') AND url IS NOT NULL AND hn_time >= ?", [t - 14 * 86400]))
     .map((r) => urlKey(r.url)).filter(Boolean));
 
-  // Refresh actual points for the candidates.
-  const live = await pool(rows, 10, (r) => item(r.id));
+  const live = await pool(ids, 10, (id) => item(id));
   const scored = [];
-  await pool(rows, 5, async (r, i) => {
+  const snapshot = new Date().getUTCMinutes() % 10 === 0; // write points to D1 every 10 min (D1 write quota)
+  await pool(ids, 5, async (id, i) => {
     const s = live[i];
-    if (!s || s.error || s.dead || s.deleted) return;
-    if (done.has(urlKey(r.url))) return;
-    const ageH = (t - r.hn_time) / 3600;
-    // Trust the prediction while the story is young, then the real points.
-    const score = Math.max(s.score || 0, (r.predicted || 0) * config.predictionWeight * Math.max(0, 1 - ageH / 4));
-    scored.push({ ...r, points: s.score || 0, score });
-    await sql('UPDATE items SET points=?, points_at=? WHERE id=? AND status IN (\'new\',\'failed\')', [s.score || 0, t, r.id]);
+    if (!s || s.error || s.dead || s.deleted || s.type !== 'story' || !s.title) return;
+    if (t - s.time > config.candidateWindowHours * 3600) return;
+    let r = rowsById.get(id);
+    if (!r) { // on the front page but never predicted (e.g. older than the prediction window when first seen)
+      await sql('INSERT OR IGNORE INTO items (id, title, url, by, hn_time, points, points_at, status, created_at) VALUES (?,?,?,?,?,?,?,?,?)',
+        [id, s.title, s.url || null, s.by || null, s.time, s.score || 0, t, 'new', t]);
+      r = { id, title: s.title, url: s.url || null, hn_time: s.time, predicted: null, status: 'new', attempts: 0 };
+    } else if (r.status === 'skipped') {
+      await sql("UPDATE items SET status='new' WHERE id=? AND status='skipped'", [id]);
+      r.status = 'new';
+    }
+    if (!['new', 'failed'].includes(r.status) || r.attempts >= config.maxAttempts) return;
+    if (done.has(urlKey(r.url || s.url))) return;
+    const ageH = (t - s.time) / 3600;
+    const score = scoreOf({ points: s.score || 0, comments: s.descendants || 0, ageH, predicted: r.predicted || 0 });
+    scored.push({ ...r, points: s.score || 0, comments: s.descendants || 0, ageH, score });
+    if (snapshot) await sql("UPDATE items SET points=?, points_at=? WHERE id=? AND status IN ('new','failed')", [s.score || 0, t, id]);
   });
   scored.sort((a, b) => b.score - a.score);
-  console.table(scored.slice(0, 10).map((r) => ({ id: r.id, score: Math.round(r.score), points: r.points, predicted: Math.round(r.predicted || 0), title: r.title.slice(0, 60) })));
+  console.table(scored.slice(0, 10).map((r) => ({ id: r.id, score: Math.round(r.score), points: r.points, comments: r.comments, ageH: r.ageH.toFixed(1), predicted: Math.round(r.predicted || 0), title: r.title.slice(0, 50) })));
 
   const best = scored[0];
   if (!best || best.score < config.minScore) return console.log('no candidate above MIN_SCORE');
-  const instant = best.points >= config.instantPublishPoints;
-  const target = platforms.find((p) => p.slotOpen || instant);
-  if (!target) return console.log('waiting for next slot');
+  const target = platforms[0];
 
   // One story -> one platform: the claim makes sure it is never written for the other one.
   const claimed = await sql("UPDATE items SET status='generating', platform=?, attempts=attempts+1, points_at=? WHERE id=? AND status IN ('new','failed') RETURNING id",

@@ -25,7 +25,7 @@ flowchart LR
 |---|---|
 | 起動 | Cloudflare Worker の Cron Trigger（毎分）が `crawl.yml` を `workflow_dispatch` で起動します。GitHub の schedule は最短 5 分間隔なので、30 分おきの schedule は予備です |
 | 予測 | `/newest` の最新 60 件のうち D1 にまだ無いものだけを予測します。予測には `gemini-decision-1` の score 型質問（points 帯 6 段階）と、フロントページに載るかの yes/no 質問を使います。結果は D1 の `items` テーブルに保存するので、同じアイテムを 2 回予測することはありません。失敗したときは `gemini-3.5-flash-lite` で予測します |
-| 選定 | 直近 24 時間の候補について現在の points を取り直し、`score = max(実際の points, 予測 points × 0.25 × 鮮度)` で並べ、score が 300 以上の重要な記事だけを投稿します（HN 全体で 1 日 15 件ほど。該当が無い日は投稿しません）。投稿枠は Qiita が JST 7/10/12/18/21 時、Zenn が 8/11/13/19/22 時、note が 9/12/17/20/23 時に 1 件ずつ開き、どれも 1 日最大 5 件です。実 points が 400 を超えた記事は枠を待たずに投稿します。選んだ記事は D1 上で投稿先を 1 つに予約するので、他のプラットフォームに回ることはありません。同じ URL の記事（再投稿など）も 14 日間は選びません |
+| 選定 | 毎分、HN フロントページの上位 60 件と予測上位 30 件の points・コメント数を取り直し、`score = max(実際の points, 初動スコア, 予測 points × 0.25 × 鮮度)` で並べます。初動スコアは、投稿から 3 時間以内にコメント 40 件以上か 150 points 以上になった記事に付きます（過去 14 日の実測では、2 時間以内にコメント 40 件の記事の約 54% が最終的に 300 points 超、約 72% が 150 points 超）。score が 300 以上の重要な記事が出たら、投稿時間帯（JST 7〜24 時）であればすぐ書き始めます。投稿はプラットフォームごとに 1 日最大 5 件、同じプラットフォームは 90 分以上あけ、今日の投稿が少ないプラットフォームから使います。選んだ記事は D1 上で投稿先を 1 つに予約するので、他のプラットフォームに回ることはありません。同じ URL の記事（再投稿など）も 14 日間は選びません |
 | 記事作成 | Antigravity Agent が元記事・HN コメント・Google 検索で調べ、`article.md` と `meta.json` を書きます。必要なら元記事の画像や matplotlib のグラフも作ります |
 | 体裁チェック | ① 自動修正（太字の内側の空白、`**「…」**です` のように描画されない太字、H1、見出しの空白、`:::note` と `:::message` の相互変換など）→ ② Lint（表の列数、コードブロックや `:::` ブロックの閉じ忘れ、見出しレベルの飛び、画像 URL、Zenn では HTML タグ）→ ③ 各プラットフォームの本物のレンダラー（Qiita は `qiita-markdown` gem、Zenn は `zenn-markdown-html`）で描画し、太字の数・記号の残り・崩れた表を検出します。問題が残っていればエージェントに差し戻します（最大 2 回）。それでも直らない記事は投稿しません |
 | アイキャッチ | 最安の `gemini-3.1-flash-lite-image` を **Batch API**（通常の約半額）で生成します。publish の開始時に投入し、エージェントが記事を書いている間に生成させます。記事完成後に最大 5 分待っても終わっていなければ、画像なしで投稿し、後の crawl 実行で完成した画像を Qiita 記事の先頭に追記します（同期 API は使いません） |
@@ -82,11 +82,13 @@ Actions → setup → Run workflow を実行すると、次の処理が走りま
 | Name | 既定値 | 説明 |
 |---|---|---|
 | `MAX_POSTS_PER_DAY` | `5` | 1 日の最大投稿数（JST） |
-| `SLOT_HOURS` | `7,10,12,18,21` | 投稿枠が開く時刻（JST） |
 | `MIN_SCORE` | `300` | 投稿する最低スコア。HN で 300 points を超えるのは 1 日 15 件ほど |
 | `PREDICTION_WEIGHT` | `0.25` | 予測 points に掛ける重み。予測は外れが多いので、基本は実際の points で判断します |
+| `ACTIVE_HOURS` | `7-24` | 投稿してよい時間帯（JST）。時間外に重要な記事が出たら、開始時刻に投稿します |
+| `EARLY_COMMENTS` | `40` | 投稿から `EARLY_MAX_AGE_H`（3）時間以内にこのコメント数に達したら、points が少なくても重要とみなします |
+| `EARLY_POINTS` | `150` | 同じく、この points に達したら重要とみなします |
+| `WATCH_TOP` | `60` | 毎分チェックする HN フロントページの件数 |
 | `MIN_POST_GAP_MIN` | `90` | 同じプラットフォームに続けて投稿するときの最短間隔（分）。記事の作成は常に1件ずつ |
-| `INSTANT_PUBLISH_POINTS` | `400` | この points を超えたら枠を待たずに投稿 |
 | `DRY_RUN` | `false` | `true` にすると Qiita に投稿せず、記事を Artifact に保存するだけ |
 | `QIITA_PRIVATE` | `false` | 限定共有で投稿 |
 | `R2_BUCKET_NAME` | （空） | R2 を使う場合のバケット名 |
@@ -95,12 +97,10 @@ Actions → setup → Run workflow を実行すると、次の処理が走りま
 | `GENERATE_EYECATCH` | `true` | `false` でアイキャッチを生成しない |
 | `PLATFORMS` | `qiita,zenn,note` | 投稿先（例: `qiita,note`） |
 | `ZENN_MAX_POSTS_PER_DAY` | `5` | Zenn の 1 日の最大投稿数（JST） |
-| `ZENN_SLOT_HOURS` | `8,11,13,19,22` | Zenn の投稿枠が開く時刻（JST） |
 | `ZENN_BRANCH` | `main` | Zenn Connect のデプロイ対象ブランチ |
 | `ZENN_USERNAME` | （空） | ログやサマリーに Zenn 記事の URL を出すためのユーザー名 |
 | `ZENN_PUBLISHED` | `true` | `false` にすると下書きとして push |
 | `NOTE_MAX_POSTS_PER_DAY` | `5` | note の 1 日の最大投稿数（JST） |
-| `NOTE_SLOT_HOURS` | `9,12,17,20,23` | note の投稿枠が開く時刻（JST） |
 | `NOTE_PUBLISH` | `true` | `false` にすると note は下書き保存だけ |
 
 ## 誤投稿・大量投稿の防止

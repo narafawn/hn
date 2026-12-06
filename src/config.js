@@ -40,7 +40,15 @@ export const config = {
   timezone: 'Asia/Tokyo',
   maxPostsPerDay: num(env.MAX_POSTS_PER_DAY, 5),
   // Local (JST) hours at which a publishing slot opens. One post per slot.
-  slotHours: (env.SLOT_HOURS || '7,10,12,18,21').split(',').map(Number),
+  // Hours (JST, start-end) in which articles may be posted; outside them, important stories wait.
+  activeHours: (env.ACTIVE_HOURS || '7-24').split('-').map(Number),
+  // Early detection (measured on 14 days of HN: within 2h, >=40 comments -> ~54% end >=300 points and
+  // ~72% >=150, about 15 stories/day). Such stories count as important before their points arrive.
+  earlyMaxAgeH: num(env.EARLY_MAX_AGE_H, 3),
+  earlyComments: num(env.EARLY_COMMENTS, 40),
+  earlyPoints: num(env.EARLY_POINTS, 150),
+  // How many of the HN front page stories (topstories) to watch each run, besides predicted ones.
+  watchTop: num(env.WATCH_TOP, 60),
   // Candidate window: stories submitted within the last N hours.
   candidateWindowHours: num(env.CANDIDATE_WINDOW_HOURS, 24),
   // Minimum score (max of predicted & actual points) required to publish.
@@ -51,7 +59,6 @@ export const config = {
   // median of ~5 real points), so it only counts at this weight; real points decide.
   predictionWeight: num(env.PREDICTION_WEIGHT, 0.25),
   // Publish immediately (outside slots) when actual points reach this value.
-  instantPublishPoints: num(env.INSTANT_PUBLISH_POINTS, 400),
   maxAttempts: num(env.MAX_ATTEMPTS, 2),
   // Minimum minutes between two posts on the same platform (also stops a burst of catch-up posts
   // when several slots of the day have already passed).
@@ -75,13 +82,11 @@ export const config = {
     .filter((p) => p && (p !== 'note' || env.NOTE_SESSION_V5)),
   zennMaxPostsPerDay: num(env.ZENN_MAX_POSTS_PER_DAY, 5),
   // Zenn slots are offset from Qiita's so both get fresh stories.
-  zennSlotHours: (env.ZENN_SLOT_HOURS || '8,11,13,19,22').split(',').map(Number),
   zennBranch: env.ZENN_BRANCH || 'main', // the branch Zenn Connect deploys from
   zennType: env.ZENN_TYPE || 'tech',
   zennPublished: bool(env.ZENN_PUBLISHED, true),
   zennUsername: env.ZENN_USERNAME || '', // only used to build the article URL in logs
   noteMaxPostsPerDay: num(env.NOTE_MAX_POSTS_PER_DAY, 5),
-  noteSlotHours: (env.NOTE_SLOT_HOURS || '9,12,17,20,23').split(',').map(Number),
   notePublish: bool(env.NOTE_PUBLISH, true), // false: leave note articles as drafts
 
   // --- qiita ---------------------------------------------------------------
