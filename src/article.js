@@ -40,6 +40,18 @@ const ZENN_RULES = `
 - 画像は \`![説明](images/ファイル名.png)\` の相対パスで書く（後で公開 URL に置き換える）。
 `;
 
+const NOTE_RULES = `
+## note の書式ルール（厳守。note のエディタで表示できるものだけを使う）
+- タイトルは本文に書かない。見出しは \`## \`（大見出し）と \`### \`（小見出し）の 2 段階だけ。
+- 太字は \`**太字**\`。記号の内側に空白を入れない。太字の内側の先頭・末尾に括弧や句読点を置かない（\`「**重要**」です\` と書く）。
+- 使えるもの: 段落、太字、リンク、箇条書き・番号付きリスト、引用（\`> \`）、コードブロック、区切り線（\`---\`）、画像。
+- **表は使えない**（note では崩れる）。比較は箇条書きで「項目: 内容」の形にする。
+- **mermaid 図は使えない**。図解が必要なら Python などで画像を作るか、箇条書きで説明する。
+- \`:::\` ブロックや HTML タグは使わない。補足や注意は引用（\`> \`）か太字で表現する。
+- コードブロックは \`\`\`言語名 で開始し必ず閉じる。
+- 画像は \`![説明](images/ファイル名.png)\` の相対パスで書く（説明はキャプションとして表示される）。
+`;
+
 const PLATFORM = {
   qiita: {
     name: 'Qiita',
@@ -48,6 +60,15 @@ const PLATFORM = {
     callout: '`:::note info`',
     meta: `- workspace/meta.json : {"title": "記事タイトル", "tags": ["タグ1", "タグ2", ...], "images": ["images/xxx.png", ...]}
   - tags は Qiita で人気のある既存タグを 3〜5 個（例: Python, JavaScript, AI, 機械学習, セキュリティ, Linux, Rust, Go, 初心者, 個人開発 など）。空白を含めない。`,
+  },
+  note: {
+    name: 'note',
+    rules: NOTE_RULES,
+    goal: 'note で毎回急上昇ランキング 1 位を取り、1000 スキ・100 万 PV を叩き出す',
+    callout: '引用（`> `）',
+    audience: 'note の読者はエンジニア以外のビジネスパーソンやテクノロジーに関心のある一般読者も多いので、専門用語は噛み砕き、「なぜ自分に関係あるのか」「仕事や生活がどう変わるのか」を物語として伝える。',
+    meta: `- workspace/meta.json : {"title": "記事タイトル", "tags": ["ハッシュタグ1", ...], "images": ["images/xxx.png", ...]}
+  - tags は note でよく使われるハッシュタグを 3〜5 個（# は付けない。空白・ピリオドを含めない。例: AI, テクノロジー, 生成AI, エンジニア, プログラミング, 海外ニュース）。`,
   },
   zenn: {
     name: 'Zenn',
@@ -62,7 +83,8 @@ const PLATFORM = {
 function articlePrompt(story, extra, platform) {
   const P = PLATFORM[platform];
   return `あなたは ${P.goal}日本のトップテックライターです。
-Hacker News で話題になりつつある次の投稿について、日本のエンジニアに向けた ${P.name} 記事を日本語で書いてください。
+Hacker News で話題になりつつある次の投稿について、日本の読者に向けた ${P.name} 記事を日本語で書いてください。
+${P.audience || '読者は日本のエンジニア。'}
 
 # 元ネタ
 - タイトル: ${story.title}
@@ -177,8 +199,9 @@ async function waitEyecatch(name, minutes) {
   }
 }
 
-function check(md, platform) {
-  const problems = lint(md, platform);
+function check(md, platform, { beforeHosting = false } = {}) {
+  // Before hosting, images still point at the agent's workspace (images/x.png); they are uploaded later.
+  const problems = lint(md, platform, { allowRelativeImages: beforeHosting });
   const rendered = renderCheck(md, platform);
   if (rendered) problems.push(...rendered.problems);
   return problems;
@@ -221,7 +244,7 @@ export async function generateArticle(story, { extra = '', eyecatchBatch = null,
   }
 
   let md = autofix(out.md, platform);
-  let problems = check(md, platform);
+  let problems = check(md, platform, { beforeHosting: true });
   for (let round = 0; problems.length && round < config.fixRounds; round++) {
     console.log(`formatting problems (round ${round + 1}):\n- ${problems.join('\n- ')}`);
     run = await runAgent(
@@ -230,15 +253,18 @@ export async function generateArticle(story, { extra = '', eyecatchBatch = null,
     );
     out = await fetchOutputs(run.environmentId).catch(() => out);
     md = autofix(out.md, platform);
-    problems = check(md, platform);
+    problems = check(md, platform, { beforeHosting: true });
   }
 
   md = await hostImages(md, out.meta, run.environmentId, story.id);
   let pendingEyecatch = null;
+  let eyecatchImage = null;
   if (eyecatchBatch) {
     const img = await waitEyecatch(eyecatchBatch, config.eyecatchWaitMin);
     // Qiita: attached later by the crawl job. Zenn: skipped (the article emoji is its header).
+    // note: uploaded to note's own eyecatch slot instead of the body.
     if (img === 'pending') pendingEyecatch = platform === 'qiita' ? eyecatchBatch : null;
+    else if (img && platform === 'note') eyecatchImage = img;
     else if (img) md = `${await eyecatchLine(story.id, img).catch(() => '')}\n\n${md}`;
   }
   md = autofix(md, platform);
@@ -249,5 +275,5 @@ export async function generateArticle(story, { extra = '', eyecatchBatch = null,
 
   const title = String(out.meta.title || story.title).replace(/\s+/g, ' ').trim().slice(0, platform === 'zenn' ? 70 : 255);
   const tags = platform === 'zenn' ? normalizeZennTopics(out.meta.topics || out.meta.tags) : normalizeTags(out.meta.tags);
-  return { title, body: md, tags, emoji: normalizeEmoji(out.meta.emoji), pendingEyecatch };
+  return { title, body: md, tags, emoji: normalizeEmoji(out.meta.emoji), pendingEyecatch, eyecatchImage };
 }

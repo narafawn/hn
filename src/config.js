@@ -8,6 +8,7 @@ const bool = (v, d) => (v === undefined || v === '' ? d : /^(1|true|yes|on)$/i.t
 export const config = {
   // --- credentials -------------------------------------------------------
   qiitaToken: env.QIITA_API_KEY,
+  noteSession: env.NOTE_SESSION_V5, // _note_session_v5 cookie of note.com
   geminiKey: env.FREE_GEMINI_API_KEY,
   imageKey: env.GEMINI_KEY_FOR_IMAGE_GENERATION_ONLY,
   cfEmail: env.CLOUDFLARE_EMAIL,
@@ -58,7 +59,9 @@ export const config = {
 
   // --- platforms ---------------------------------------------------------
   // Each HN story is published to at most one platform (no identical article on Qiita and Zenn).
-  platforms: (env.PLATFORMS || 'qiita,zenn').split(',').map((p) => p.trim()).filter(Boolean),
+  // note is only used when its session cookie is configured.
+  platforms: (env.PLATFORMS || 'qiita,zenn,note').split(',').map((p) => p.trim())
+    .filter((p) => p && (p !== 'note' || env.NOTE_SESSION_V5)),
   zennMaxPostsPerDay: num(env.ZENN_MAX_POSTS_PER_DAY, 5),
   // Zenn slots are offset from Qiita's so both get fresh stories.
   zennSlotHours: (env.ZENN_SLOT_HOURS || '8,11,13,19,22').split(',').map(Number),
@@ -66,6 +69,9 @@ export const config = {
   zennType: env.ZENN_TYPE || 'tech',
   zennPublished: bool(env.ZENN_PUBLISHED, true),
   zennUsername: env.ZENN_USERNAME || '', // only used to build the article URL in logs
+  noteMaxPostsPerDay: num(env.NOTE_MAX_POSTS_PER_DAY, 5),
+  noteSlotHours: (env.NOTE_SLOT_HOURS || '9,12,17,20,23').split(',').map(Number),
+  notePublish: bool(env.NOTE_PUBLISH, true), // false: leave note articles as drafts
 
   // --- qiita ---------------------------------------------------------------
   qiitaPrivate: bool(env.QIITA_PRIVATE, false),
@@ -80,13 +86,20 @@ export function need(...names) {
 export const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 /** fetch with retry on 429/5xx and network errors. */
-export async function fetchRetry(url, opts = {}, { retries = 4, label = url } = {}) {
+export async function fetchRetry(url, opts = {}, { retries = 6, label = url } = {}) {
   let last;
   for (let i = 0; i <= retries; i++) {
     try {
       const res = await fetch(url, { ...opts, signal: AbortSignal.timeout(opts.timeoutMs || 120_000) });
       if (res.status === 429 || res.status >= 500) {
-        last = new Error(`${label}: HTTP ${res.status} ${(await res.text()).slice(0, 500)}`);
+        const text = await res.text();
+        last = new Error(`${label}: HTTP ${res.status} ${text.slice(0, 500)}`);
+        // Honour the server's hint (Retry-After / "retry in 24s"), e.g. per-minute token limits.
+        const hint = Number(res.headers.get('retry-after')) || Number(text.match(/retry in (\d+(?:\.\d+)?)\s*s/i)?.[1]);
+        if (res.status === 429 && hint && i < retries) {
+          await sleep(Math.min(hint, 120) * 1000 + 1000);
+          continue;
+        }
       } else {
         return res;
       }

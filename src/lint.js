@@ -5,6 +5,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { noteRenderCheck } from './note-html.js';
 
 const PUNCT = /[\p{P}\p{S}]/u;
 const SPACE = /\s/u;
@@ -132,7 +133,9 @@ export function autofix(md, platform = 'qiita') {
     t = t.replace(/^(#{1,6} .*?)\s*#+\s*$/, '$1'); // trailing #'s
     t = fixBoldInLine(t, platform);
     // Callout boxes differ: Qiita ":::note info|warn|alert", Zenn ":::message" / ":::message alert".
-    if (platform === 'zenn') {
+    if (platform === 'note') {
+      // note has no callout boxes; they are converted to quotes when building the HTML.
+    } else if (platform === 'zenn') {
       t = t.replace(/^:::note\s+(warn|alert)\s*$/, ':::message alert').replace(/^:::note(\s+info)?\s*$/, ':::message');
     } else {
       t = t.replace(/^:::message\s+alert\s*$/, ':::note alert').replace(/^:::message\s*$/, ':::note info');
@@ -154,7 +157,7 @@ export function autofix(md, platform = 'qiita') {
 }
 
 /** Return a list of problems that remain (strings). */
-export function lint(md, platform = 'qiita') {
+export function lint(md, platform = 'qiita', { allowRelativeImages = false } = {}) {
   const problems = [];
   const lines = scanLines(md);
   let inNote = 0;
@@ -163,6 +166,7 @@ export function lint(md, platform = 'qiita') {
   lines.forEach((l, i) => {
     const n = i + 1;
     if (l.open) fenceOpen = true;
+    if (l.open && platform === 'note' && /^\s*`{3,}mermaid/.test(l.text)) problems.push(`L${n}: note では mermaid 図は表示できない（画像にするか文章・箇条書きで説明する）`);
     if (l.code) {
       if (!l.open && /^ {0,3}(`{3,}|~{3,}|\$\$)\s*$/.test(l.text)) fenceOpen = false;
       return;
@@ -175,7 +179,9 @@ export function lint(md, platform = 'qiita') {
       if (level > lastLevel + 1) problems.push(`L${n}: 見出しレベルが飛んでいる (h${lastLevel} → h${level})`);
       lastLevel = level;
     }
-    if (platform === 'zenn') {
+    if (platform === 'note') {
+      // ":::" boxes are converted to quotes when building the HTML.
+    } else if (platform === 'zenn') {
       if (/^:::(message(\s+alert)?|details\s+\S.*)\s*$/.test(t)) inNote++;
       else if (/^:::\S/.test(t)) problems.push(`L${n}: Zenn のブロックは :::message / :::message alert / :::details タイトル のみ`);
       else if (/^:::\s*$/.test(t)) inNote--;
@@ -196,12 +202,12 @@ export function lint(md, platform = 'qiita') {
       }
     }
     const imgs = [...t.matchAll(/!\[[^\]]*\]\(([^)\s]+)/g)].map((m) => m[1]);
-    for (const src of imgs) if (!/^https:\/\//.test(src)) problems.push(`L${n}: 画像は https の絶対 URL にする: ${src}`);
+    for (const src of imgs) if (!/^https:\/\//.test(src) && !(allowRelativeImages && /^(\.\/)?(workspace\/)?images\/[^/]+$/.test(src))) problems.push(`L${n}: 画像は https の絶対 URL にする: ${src}`);
     if (/<\s*(script|iframe|style)\b/i.test(t)) problems.push(`L${n}: 使用できない HTML タグ`);
   });
   if (fenceOpen) problems.push('コードブロック ``` が閉じていない');
   if (inNote !== 0) problems.push('::: ブロックの開始と終了 ::: の数が合わない');
-  problems.push(...lintTables(lines));
+  if (platform !== 'note') problems.push(...lintTables(lines)); // note: tables become lists
   const textLen = md.replace(/```[\s\S]*?```/g, '').replace(/\s/g, '').length;
   if (textLen < 2500) problems.push(`本文が短すぎる（${textLen} 文字）。読み応えのある分量にする`);
   return problems;
@@ -234,6 +240,7 @@ function lintTables(lines) {
  * Returns { problems, html } or null when the renderer is not available.
  */
 export function renderCheck(md, platform = 'qiita') {
+  if (platform === 'note') return analyse(md, noteRenderCheck(md));
   const dir = mkdtempSync(join(tmpdir(), 'md-'));
   const file = join(dir, 'a.md');
   writeFileSync(file, md);
@@ -247,7 +254,10 @@ export function renderCheck(md, platform = 'qiita') {
     console.warn(`render check skipped: ${e.message.split('\n')[0]}`);
     return null;
   }
-  const r = JSON.parse(out);
+  return analyse(md, JSON.parse(out));
+}
+
+function analyse(md, r) {
   const problems = [];
   // Expected number of bold spans from the source (outside code).
   let expected = 0;

@@ -13,5 +13,8 @@
   },
   "devDependencies": {
     "zenn-markdown-html": "^0.5.18"
+  },
+  "dependencies": {
+    "markdown-it": "^14.3.3"
   }
 }

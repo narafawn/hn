@@ -1,7 +1,7 @@
 // Entry point.
 //   node src/main.js crawl                  crawl /newest, predict points, store in D1, pick a story + platform
 //   node src/main.js publish <id> [platform] generate the article with the Antigravity agent and post it
-//                                           to Qiita (default) or Zenn
+//                                           to Qiita (default), Zenn or note
 //   node src/main.js setup          create D1/KV, apply schema, write worker/wrangler.toml
 //   node src/main.js lint <file>    autofix + lint + render-check a markdown file
 import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
@@ -13,6 +13,7 @@ import { eyecatchLine, generateArticle, startEyecatch } from './article.js';
 import { getImageBatch } from './gemini.js';
 import { postItem, prependToItem } from './qiita.js';
 import { publishZenn } from './zenn.js';
+import { publishNote } from './note.js';
 import { autofix, lint, renderCheck } from './lint.js';
 
 const now = () => Math.floor(Date.now() / 1000);
@@ -71,6 +72,7 @@ async function crawl() {
 const PLATFORM_LIMITS = {
   qiita: { max: config.maxPostsPerDay, slots: config.slotHours },
   zenn: { max: config.zennMaxPostsPerDay, slots: config.zennSlotHours },
+  note: { max: config.noteMaxPostsPerDay, slots: config.noteSlotHours },
 };
 
 /** Normalized URL used to avoid publishing the same news twice (e.g. resubmissions, Qiita vs Zenn). */
@@ -184,7 +186,10 @@ async function publish(id, platform = 'qiita') {
       return;
     }
     let url;
-    if (platform === 'zenn') {
+    if (platform === 'note') {
+      ({ url } = await publishNote(article));
+      await sql("UPDATE items SET status='posted', post_url=?, posted_at=?, error=NULL WHERE id=?", [url, now(), id]);
+    } else if (platform === 'zenn') {
       ({ url } = await publishZenn(id, article));
       await sql("UPDATE items SET status='posted', post_url=?, posted_at=?, error=NULL WHERE id=?", [url, now(), id]);
     } else {
@@ -197,7 +202,10 @@ async function publish(id, platform = 'qiita') {
     console.log(`posted to ${platform}: ${url}`);
     summary(`Posted to ${platform}: [${article.title}](${url})`);
   } catch (e) {
-    await sql("UPDATE items SET status='failed', error=? WHERE id=?", [String(e.message).slice(0, 2000), id]).catch(() => {});
+    // A note draft already exists: never regenerate this story (it would create a duplicate draft).
+    const attempts = e.noteDraft ? ', attempts=99, post_url=?' : '';
+    const params = e.noteDraft ? [String(e.message).slice(0, 2000), e.noteDraft.url, id] : [String(e.message).slice(0, 2000), id];
+    await sql(`UPDATE items SET status='failed', error=?${attempts} WHERE id=?`, params).catch(() => {});
     throw e;
   }
 }
@@ -219,7 +227,7 @@ async function setupCmd() {
 const [cmd, arg, arg2] = process.argv.slice(2);
 const commands = { crawl, setup: setupCmd, publish: () => publish(Number(arg), arg2 || 'qiita'), lint: () => lintFile(arg, arg2 || 'qiita') };
 if (!commands[cmd]) {
-  console.error('usage: node src/main.js crawl | publish <id> [qiita|zenn] | lint <file> [qiita|zenn] | setup');
+  console.error('usage: node src/main.js crawl | publish <id> [qiita|zenn|note] | lint <file> [qiita|zenn|note] | setup');
   process.exit(2);
 }
 await commands[cmd]();
