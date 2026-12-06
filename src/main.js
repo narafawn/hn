@@ -15,6 +15,7 @@ import { postItem, prependToItem } from './qiita.js';
 import { publishZenn } from './zenn.js';
 import { publishNote } from './note.js';
 import { autofix, lint, renderCheck } from './lint.js';
+import { guardPost } from './guard.js';
 
 const now = () => Math.floor(Date.now() / 1000);
 
@@ -161,7 +162,7 @@ async function openPlatforms(dayStart) {
 async function select() {
   const t = now();
   // Recover items stuck in "generating" (cancelled jobs etc.)
-  await sql("UPDATE items SET status='failed', error='stale generating' WHERE status='generating' AND points_at < ?", [t - 90 * 60]);
+  await sql("UPDATE items SET status='failed', attempts=99, error='stale generating (job died; not retried automatically to avoid a double post)' WHERE status='generating' AND points_at < ?", [t - 90 * 60]);
 
   // One article at a time: the publish jobs run one by one anyway, and GitHub cancels a queued
   // job when a newer one is queued, which would leave the claimed story stuck.
@@ -226,13 +227,25 @@ async function attachPendingEyecatches() {
   }
 }
 
+/** Record a successful post; retried hard because losing this record could lead to a re-post. */
+async function recordPosted(statement, params) {
+  for (let i = 0; ; i++) {
+    try { return await sql(statement, params); } catch (e) {
+      if (i >= 5) throw e;
+      await new Promise((r) => setTimeout(r, 3000 * 2 ** i));
+    }
+  }
+}
+
 async function publish(id, platform = 'qiita') {
   if (!id) throw new Error('usage: publish <hn id> [qiita|zenn]');
   const story = await item(id);
+  let posting = false;
   try {
     const [row] = await sql('SELECT status, platform FROM items WHERE id=?', [id]);
     if (row?.status === 'posted') throw new Error(`${id} is already posted on ${row.platform}`);
     if (row?.platform && row.platform !== platform) throw new Error(`${id} is reserved for ${row.platform}`);
+    if (!config.dryRun) await guardPost(platform, id); // before spending tokens on the article
     // Submitted first so the (cheap, asynchronous) image batch runs while the agent writes.
     const eyecatchBatch = await startEyecatch(story);
     const article = await generateArticle(story, { eyecatchBatch, platform });
@@ -243,17 +256,20 @@ async function publish(id, platform = 'qiita') {
       await sql("UPDATE items SET status='new', platform=NULL, error='dry run' WHERE id=?", [id]);
       return;
     }
+    await guardPost(platform, id); // again: something may have been posted meanwhile
+    // From here on a failure may mean the article is online anyway: never retry automatically.
+    posting = true;
     let url;
     if (platform === 'note') {
       ({ url } = await publishNote(article));
-      await sql("UPDATE items SET status='posted', post_url=?, posted_at=?, error=NULL WHERE id=?", [url, now(), id]);
+      await recordPosted("UPDATE items SET status='posted', post_url=?, posted_at=?, error=NULL WHERE id=?", [url, now(), id]);
     } else if (platform === 'zenn') {
       ({ url } = await publishZenn(id, article));
-      await sql("UPDATE items SET status='posted', post_url=?, posted_at=?, error=NULL WHERE id=?", [url, now(), id]);
+      await recordPosted("UPDATE items SET status='posted', post_url=?, posted_at=?, error=NULL WHERE id=?", [url, now(), id]);
     } else {
       const posted = await postItem(article);
       url = posted.url;
-      await sql("UPDATE items SET status='posted', qiita_id=?, qiita_url=?, post_url=?, posted_at=?, error=NULL, eyecatch_batch=? WHERE id=?",
+      await recordPosted("UPDATE items SET status='posted', qiita_id=?, qiita_url=?, post_url=?, posted_at=?, error=NULL, eyecatch_batch=? WHERE id=?",
         [posted.id, posted.url, posted.url, now(), article.pendingEyecatch, id]);
       if (article.pendingEyecatch) console.log('eyecatch still generating; it will be added to the article by a later crawl run');
     }
@@ -261,9 +277,18 @@ async function publish(id, platform = 'qiita') {
     summary(`Posted to ${platform}: [${article.title}](${url})`);
   } catch (e) {
     // A note draft already exists: never regenerate this story (it would create a duplicate draft).
-    const attempts = e.noteDraft ? ', attempts=99, post_url=?' : '';
-    const params = e.noteDraft ? [String(e.message).slice(0, 2000), e.noteDraft.url, id] : [String(e.message).slice(0, 2000), id];
-    await sql(`UPDATE items SET status='failed', error=?${attempts} WHERE id=?`, params).catch(() => {});
+    // Also when the post may already be online (posting) or the guard found a duplicate / the limit.
+    const noRetry = e.noteDraft || posting || e.guard;
+    const msg = String(e.message).slice(0, 2000);
+    if (e.guard && !e.duplicate) {
+      // Daily limit on the platform itself: give the story back, untouched, for another day/platform.
+      await sql("UPDATE items SET status='new', platform=NULL, attempts=MAX(attempts-1,0), error=? WHERE id=?", [msg, id]).catch(() => {});
+    } else if (e.duplicate) {
+      await sql("UPDATE items SET status='posted', error=?, attempts=99 WHERE id=?", [msg, id]).catch(() => {});
+    } else {
+      await sql(`UPDATE items SET status='failed', error=?${noRetry ? ', attempts=99' : ''}${e.noteDraft ? ', post_url=?' : ''} WHERE id=?`,
+        e.noteDraft ? [msg, e.noteDraft.url, id] : [msg, id]).catch(() => {});
+    }
     throw e;
   }
 }

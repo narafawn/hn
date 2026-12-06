@@ -38,3 +38,8 @@ export async function prependToItem(id, line) {
     }),
   });
 }
+
+/** The authenticated user's latest items (newest first), for the duplicate / daily-limit guard. */
+export async function qiitaRecentItems() {
+  return api('/authenticated_user/items?per_page=50');
+}

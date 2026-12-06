@@ -149,3 +149,10 @@ export async function publishNote(article) {
   if (status && status !== 'published') console.warn(`note: status after publish is "${status}"`);
   return { id, key, url: `https://note.com/${me.urlname}/n/${key}`, published: true };
 }
+
+/** The latest published notes of the logged-in creator (newest first): [{ id, key, name, publishAt }]. */
+export async function noteRecentNotes() {
+  const me = await currentUser();
+  const r = await api('GET', `/api/v2/creators/${encodeURIComponent(me.urlname)}/contents?kind=note&page=1`);
+  return r.data?.contents || [];
+}

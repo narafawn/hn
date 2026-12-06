@@ -53,3 +53,15 @@ export async function publishZenn(storyId, article) {
   const url = config.zennUsername ? `https://zenn.dev/${config.zennUsername}/articles/${slug}` : `zenn:${slug}`;
   return { slug, url };
 }
+
+/** Is the story's article already on the Zenn branch, and how many were added since `since` (unix s)? */
+export function zennPosted(storyId, since) {
+  const branch = config.zennBranch;
+  git('fetch', 'origin', branch);
+  const file = `articles/${zennSlug(storyId)}.md`;
+  let exists = true;
+  try { git('cat-file', '-e', `origin/${branch}:${file}`); } catch { exists = false; }
+  const added = git('log', `origin/${branch}`, `--since=@${since}`, '--diff-filter=A', '--name-only', '--format=', '--', 'articles/')
+    .split('\n').filter((f) => /^articles\/hn-item-\d+\.md$/.test(f.trim()));
+  return { exists, file, today: new Set(added).size };
+}
