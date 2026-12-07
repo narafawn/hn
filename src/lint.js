@@ -158,7 +158,7 @@ export function autofix(md, platform = 'qiita') {
 
 /** Return a list of problems that remain (strings). */
 export function lint(md, platform = 'qiita', { allowRelativeImages = false } = {}) {
-  const problems = [];
+  const problems = hnMentions(md).map((m) => `L${m.line}: 「${m.text}」と書かない（Hacker News / HN という名前は本文・見出し・画像の説明に使わない。「海外の開発者コミュニティ」「海外のエンジニアたち」などと言い換える。参考リンクの URL はそのままでよい）`);
   const lines = scanLines(md);
   let inNote = 0;
   let lastLevel = 1;
@@ -270,4 +270,33 @@ function analyse(md, r) {
   for (const s of r.literal_markers) problems.push(`描画後に記号が残っている: 「${s}」`);
   for (const s of r.broken_tables) problems.push(`表として描画されていない行: 「${s}」`);
   return { problems, html: r.html };
+}
+
+// ------------------------------------------------------------- source naming
+// The articles and videos must not name the aggregator they were found on ("Hacker News" / "HN").
+// Links to it in the references are fine: URLs are ignored here.
+const HN_WORDS = /[Hh]acker\s*[Nn]ews|HACKER\s*NEWS|ハッカー\s*ニュース|(?<![A-Za-z0-9_])HN(?![A-Za-z0-9_])/g;
+const stripUrls = (text) => String(text || '')
+  .replace(/\]\([^)]*\)/g, ']()')            // markdown link / image targets
+  .replace(/<[^>]*>/g, ' ')                  // html tags and autolinks
+  .replace(/https?:\/\/\S+/g, ' ');          // bare URLs
+
+/** Lines (1-based) that mention Hacker News / HN outside URLs: [{ line, text }]. */
+export function hnMentions(text) {
+  return String(text || '').split('\n').flatMap((l, i) => {
+    const m = stripUrls(l).match(HN_WORDS);
+    return m ? [{ line: i + 1, text: m.join(', ') }] : [];
+  });
+}
+
+/** Last resort when the agent did not remove them: neutral wording instead of the name. */
+export function replaceHnMentions(text) {
+  return String(text || '').split('\n').map((l) => {
+    // keep URLs intact: only replace outside them
+    const parts = l.split(/(\]\([^)]*\)|https?:\/\/\S+)/);
+    return parts.map((p, i) => (i % 2 ? p : p
+      .replace(/(Show|Ask|Launch|Tell)\s+HN\s*[:：]\s*/gi, '')
+      .replace(/hacker\s*news|ハッカー\s*ニュース/gi, '海外の開発者コミュニティ')
+      .replace(/(?<![A-Za-z0-9_])HN(?![A-Za-z0-9_])/g, '海外コミュニティ'))).join('');
+  }).join('\n');
 }

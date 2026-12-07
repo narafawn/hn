@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { config } from './config.js';
 import { downloadEnvFile, runAgent } from './gemini.js';
 import { domainOf, hnUrl } from './hn.js';
+import { hnMentions, replaceHnMentions } from './lint.js';
 
 const FORMATS = {
   landscape: { w: 1920, h: 1080, min: 90, max: 300, label: '横長 16:9（1920x1080）、長さ 2〜4 分', thumb: '1280x720' },
@@ -17,16 +18,16 @@ export function videoPrompt(story, format = config.youtubeFormat) {
   const f = FORMATS[format] || FORMATS.landscape;
   const text = (story.text || '').replace(/<[^>]+>/g, ' ').slice(0, 1500);
   return `あなたは日本の人気テック系 YouTube チャンネルの構成作家・映像編集者です。
-Hacker News で今いちばん話題のニュースを、日本の視聴者向けの解説動画にしてください。目標は再生数 100 万回・高評価 1 万件です。
+海外の開発者コミュニティで今いちばん話題のニュースを、日本の視聴者向けの解説動画にしてください。目標は再生数 100 万回・高評価 1 万件です。
 
 ## 元ネタ
 - タイトル: ${story.title}
-- URL: ${story.url || '(なし: HN のテキスト投稿)'}${story.url ? `（${domainOf(story.url)}）` : ''}
-- Hacker News: ${hnUrl(story.id)}（points ${story.score ?? '?'}・コメント ${story.descendants ?? '?'}）
+- URL: ${story.url || '(なし: 議論スレッド上のテキスト投稿)'}${story.url ? `（${domainOf(story.url)}）` : ''}
+- 議論スレッド: ${hnUrl(story.id)}（コメント ${story.descendants ?? '?'} 件）
 ${text ? `- 本文: ${text}\n` : ''}
 ## 手順（すべてサンドボックスで実行し、ファイルは workspace/ に保存）
-1. 元記事と HN のコメント（https://hn.algolia.com/api/v1/items/${story.id}）を読み、事実を確認する。推測で数字を作らない。
-2. 台本を作る: 冒頭 5 秒で「なぜ今これが重要か」を言い切るフック → 背景 → 何が起きたか → 技術的なポイント → HN での賛否・議論 → 日本の開発者への影響 → まとめ。話し言葉の自然な日本語。専門用語は一言で補足する。
+1. 元記事と議論スレッドのコメント（https://hn.algolia.com/api/v1/items/${story.id}）を読み、事実を確認する。推測で数字を作らない。
+2. 台本を作る: 冒頭 5 秒で「なぜ今これが重要か」を言い切るフック → 背景 → 何が起きたか → 技術的なポイント → 海外の開発者コミュニティでの賛否・議論 → 日本の開発者への影響 → まとめ。話し言葉の自然な日本語。専門用語は一言で補足する。
 3. ナレーション: 環境変数 GEMINI_API_KEY で Gemini API の TTS を使う。
    - POST https://generativelanguage.googleapis.com/v1beta/models/${config.ttsModel}:generateContent （ヘッダー x-goog-api-key）
    - body: {"contents":[{"parts":[{"text":"<話し方の指示>: <台本>"}]}],"generationConfig":{"responseModalities":["AUDIO"],"speechConfig":{"voiceConfig":{"prebuiltVoiceConfig":{"voiceName":"${config.ttsVoice}"}}}}}
@@ -41,10 +42,11 @@ ${text ? `- 本文: ${text}\n` : ''}
 6. サムネイル: workspace/thumbnail.png（${f.thumb}、2MB 未満）。大きく太い日本語 10 文字前後のキャッチコピー + 内容が一目で分かる図。
 7. workspace/youtube.json に保存:
    {"title": "検索されやすく思わずクリックしたくなる日本語タイトル（60 文字以内・誇張や嘘は禁止）",
-    "description": "動画の要約（3〜5 行）+ 目次（00:00 形式のチャプター、最初は 00:00）+ 出典（元記事 URL と ${hnUrl(story.id)}）+ ハッシュタグ 3 つ",
+    "description": "動画の要約（3〜5 行）+ 目次（00:00 形式のチャプター、最初は 00:00）+ 出典（元記事 URL と「海外コミュニティでの議論: ${hnUrl(story.id)}」）+ ハッシュタグ 3 つ",
     "tags": ["日本語・英語のタグ 10 個まで"]}
 
 ## 守ること
+- 「Hacker News」「HN」という名前は、タイトル・説明文・ナレーション・スライド・字幕・サムネイル・タグのどこにも出さない（「海外の開発者コミュニティ」「海外のエンジニアたち」などと言い換える）。points 数やランキングにも触れない。出典欄の URL はそのままでよい。
 - 事実と意見を区別し、誤情報を入れない。元記事に無いことは「〜とみられる」などと明示する。
 - 煽りすぎるタイトルや、内容と違うサムネイルにしない。
 - video.mp4・thumbnail.png・youtube.json の 3 つがそろうまで終わらないこと。
@@ -94,12 +96,16 @@ export async function generateVideo(story, { format = config.youtubeFormat } = {
       out = await fetchVideoOutputs(run.environmentId);
       problems = checkVideo(out.video, format);
       if (!out.meta.title) problems.push('youtube.json has no title');
+      const named = [...hnMentions(out.meta.title), ...hnMentions(out.meta.description), ...hnMentions((out.meta.tags || []).join('\n'))];
+      if (named.length) problems.push(`youtube.json のタイトル・説明文・タグに「${named.map((m) => m.text).join(', ')}」がある。Hacker News / HN という名前は使わない（ナレーション・スライド・サムネイルも同様に確認して直す）`);
     } catch (e) {
       problems = [`出力ファイルが読めません: ${e.message.slice(0, 200)}`];
     }
     if (!problems.length) {
-      const description = out.meta.description?.includes(hnUrl(story.id)) ? out.meta.description : `${out.meta.description || ''}\n\n出典: ${story.url || ''}\nHacker News: ${hnUrl(story.id)}`;
-      return { video: out.video, thumbnail: out.thumbnail, title: out.meta.title, description, tags: out.meta.tags || [] };
+      let description = replaceHnMentions(out.meta.description || '');
+      if (!description.includes(hnUrl(story.id))) description += `\n\n出典: ${story.url || ''}\n海外コミュニティでの議論: ${hnUrl(story.id)}`;
+      const tags = (out.meta.tags || []).filter((t) => !hnMentions(t).length && !/^hackernews$/i.test(String(t).replace(/\s/g, '')));
+      return { video: out.video, thumbnail: out.thumbnail, title: replaceHnMentions(out.meta.title), description, tags };
     }
     if (round >= 1) throw new Error(`video check failed: ${problems.join('; ')}`);
     console.warn(`video problems, asking the agent to fix: ${problems.join('; ')}`);

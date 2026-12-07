@@ -4,7 +4,7 @@ import { putImage } from './cloudflare.js';
 import { config, sleep } from './config.js';
 import { downloadEnvFile, getImageBatch, runAgent, submitImageBatch } from './gemini.js';
 import { domainOf, hnUrl } from './hn.js';
-import { autofix, lint, renderCheck } from './lint.js';
+import { autofix, hnMentions, lint, renderCheck, replaceHnMentions } from './lint.js';
 
 const QIITA_RULES = `
 ## Qiita Markdown のルール（厳守。https://github.com/increments/qiita-markdown 準拠）
@@ -83,19 +83,19 @@ const PLATFORM = {
 function articlePrompt(story, extra, platform) {
   const P = PLATFORM[platform];
   return `あなたは ${P.goal}日本のトップテックライターです。
-Hacker News で話題になりつつある次の投稿について、日本の読者に向けた ${P.name} 記事を日本語で書いてください。
+海外の開発者コミュニティで話題になりつつある次のニュースについて、日本の読者に向けた ${P.name} 記事を日本語で書いてください。
 ${P.audience || '読者は日本のエンジニア。'}
 
 # 元ネタ
 - タイトル: ${story.title}
-- 元記事 URL: ${story.url || '(なし。HN 上のテキスト投稿)'}
-- Hacker News: ${hnUrl(story.id)}
-- HN コメント API（JSON）: https://hn.algolia.com/api/v1/items/${story.id}
+- 元記事 URL: ${story.url || '(なし。議論スレッド上のテキスト投稿)'}
+- 議論スレッド: ${hnUrl(story.id)}
+- 議論のコメント API（JSON）: https://hn.algolia.com/api/v1/items/${story.id}
 ${story.text ? `- 投稿本文(HTML): ${story.text.slice(0, 3000)}` : ''}
 ${extra}
 
 # 手順
-1. 元記事を必ず実際に読み、HN のコメント（API の JSON）も読んで、議論の論点・賛否・有益な補足を把握する。
+1. 元記事を必ず実際に読み、議論スレッドのコメント（API の JSON）も読んで、議論の論点・賛否・有益な補足を把握する。
 2. 必要に応じて Google 検索で背景・関連技術・公式ドキュメント・最新情報を調べ、事実を確認する。推測や捏造は禁止。数値・引用は出典があるものだけ使う。
 3. 記事を書き、ファイルに保存する（下記「出力」）。
 4. 保存後、自分で article.md を読み返し、下記ルールに違反していないか・Markdown が崩れていないかを確認して修正する。
@@ -103,11 +103,12 @@ ${extra}
 # バズる記事の要件
 - タイトル: 32〜60 文字程度。具体的なベネフィット・数字・意外性で「読まずにいられない」ものにする。ただし内容と乖離した釣りタイトルは禁止。
 - 冒頭: 1〜3 行で「なぜ今これを読むべきか」を示し、直後に ${P.callout} ブロックで「この記事でわかること / 3 行まとめ」を置く。
-- 構成例: はじめに → 何が起きたのか → 技術的なポイントの解説（図解・コード・表で噛み砕く） → HN での議論（海外エンジニアの本音、賛否両論を翻訳・要約） → 日本のエンジニアにとっての意味・実務への活かし方 → 実際に試す手順（あれば） → まとめ → 参考リンク。
+- 構成例: はじめに → 何が起きたのか → 技術的なポイントの解説（図解・コード・表で噛み砕く） → 海外の開発者コミュニティでの議論（海外エンジニアの本音、賛否両論を翻訳・要約） → 日本のエンジニアにとっての意味・実務への活かし方 → 実際に試す手順（あれば） → まとめ → 参考リンク。
 - 専門用語は初出で一言説明し、初心者にも上級者にも価値があるようにする。読みやすさのため、1 段落は短く、箇条書き・表・図を適度に使う。
 - 試せるものはコマンドやコード例を載せる（動作が確かなものだけ）。
 - 分量: 本文 6000〜12000 文字程度。
-- 末尾の「参考リンク」に元記事・HN スレッド・調べた出典を必ず載せる。元記事の内容を丸写しせず、引用は短く引用記法 (>) で出典を明記する。
+- 「Hacker News」「HN」という名前はタイトル・本文・見出し・画像・キャプションのどこにも書かない（「海外の開発者コミュニティ」「海外のエンジニアたち」などと言い換える。元の投稿タイトルの「Show HN:」なども付けない）。points 数やランキングにも触れない。
+- 末尾の「参考リンク」に元記事・議論スレッド（リンクの文字は「海外コミュニティでの議論」）・調べた出典を必ず載せる。元記事の内容を丸写しせず、引用は短く引用記法 (>) で出典を明記する。
 - 文体: です・ます調。過度な絵文字・煽り表現は控えめに。
 
 # 画像
@@ -166,7 +167,7 @@ async function hostImages(md, meta, environmentId, storyId) {
 export async function startEyecatch(story) {
   if (!config.generateEyecatch || !config.imageKey) return null;
   try {
-    const prompt = `Editorial header illustration for a Japanese tech blog article about this Hacker News story: "${story.title}"${story.url ? ` (${domainOf(story.url)})` : ''}. `
+    const prompt = `Editorial header illustration for a Japanese tech blog article about this tech news story: "${story.title.replace(/^(Show|Ask|Launch|Tell) HN:\s*/i, '')}"${story.url ? ` (${domainOf(story.url)})` : ''}. `
       + 'Symbolic, abstract, clean modern flat design, vivid but tasteful colors, wide 16:9 composition. No text, no letters, no logos, no watermark.';
     const name = await submitImageBatch(prompt, { displayName: `hn-${story.id}` });
     console.log(`eyecatch batch submitted: ${name}`);
@@ -207,10 +208,13 @@ function check(md, platform, { beforeHosting = false } = {}) {
   return problems;
 }
 
+const titleProblems = (meta) => (hnMentions(meta?.title).length
+  ? [`meta.json のタイトルに「Hacker News」「HN」を入れない（言い換えるか削る）: ${meta.title}`] : []);
+
 function normalizeZennTopics(topics) {
-  const list = (Array.isArray(topics) ? topics : []).map((t) => String(t).toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 30)).filter(Boolean);
+  const list = (Array.isArray(topics) ? topics : []).map((t) => String(t).toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 30)).filter((t) => t && !/^(hackernews|hn)$/.test(t));
   const uniq = [...new Set(list)].slice(0, 5);
-  if (!uniq.length) uniq.push('hackernews');
+  if (!uniq.length) uniq.push('tech');
   return uniq;
 }
 
@@ -220,9 +224,9 @@ function normalizeEmoji(e) {
 }
 
 function normalizeTags(tags) {
-  const list = (Array.isArray(tags) ? tags : []).map((t) => String(typeof t === 'object' ? t.name : t).replace(/\s+/g, '').slice(0, 32)).filter(Boolean);
+  const list = (Array.isArray(tags) ? tags : []).map((t) => String(typeof t === 'object' ? t.name : t).replace(/\s+/g, '').slice(0, 32)).filter((t) => t && !/^(hackernews|hn|ハッカーニュース)$/i.test(t));
   const uniq = [...new Set(list)].slice(0, 5);
-  if (!uniq.length) uniq.push('HackerNews');
+  if (!uniq.length) uniq.push('技術ニュース');
   return uniq;
 }
 
@@ -244,16 +248,16 @@ export async function generateArticle(story, { extra = '', eyecatchBatch = null,
   }
 
   let md = autofix(out.md, platform);
-  let problems = check(md, platform, { beforeHosting: true });
+  let problems = [...check(md, platform, { beforeHosting: true }), ...titleProblems(out.meta)];
   for (let round = 0; problems.length && round < config.fixRounds; round++) {
     console.log(`formatting problems (round ${round + 1}):\n- ${problems.join('\n- ')}`);
     run = await runAgent(
-      `workspace/article.md を ${P.name} で表示確認したところ、次の問題が見つかりました。すべて修正して同じパスに上書き保存してください（画像の相対パスはそのままでよい）。\n\n- ${problems.join('\n- ')}\n${P.rules}`,
+      `workspace/article.md と workspace/meta.json を ${P.name} で表示確認したところ、次の問題が見つかりました。すべて修正して同じパスに上書き保存してください（画像の相対パスはそのままでよい）。\n\n- ${problems.join('\n- ')}\n${P.rules}`,
       { environmentId: run.environmentId, previousId: run.id },
     );
     out = await fetchOutputs(run.environmentId).catch(() => out);
     md = autofix(out.md, platform);
-    problems = check(md, platform, { beforeHosting: true });
+    problems = [...check(md, platform, { beforeHosting: true }), ...titleProblems(out.meta)];
   }
 
   md = await hostImages(md, out.meta, run.environmentId, story.id);
@@ -268,12 +272,16 @@ export async function generateArticle(story, { extra = '', eyecatchBatch = null,
     else if (img) md = `${await eyecatchLine(story.id, img).catch(() => '')}\n\n${md}`;
   }
   md = autofix(md, platform);
-  if (!/news\.ycombinator\.com\/item\?id=/.test(md)) md += `\n## 参考リンク\n\n- [Hacker News のスレッド](${hnUrl(story.id)})\n`;
+  if (!/news\.ycombinator\.com\/item\?id=/.test(md)) md += `\n## 参考リンク\n\n- [海外コミュニティでの議論](${hnUrl(story.id)})\n`;
+  if (hnMentions(md).length) {
+    console.warn(`replacing remaining Hacker News mentions: ${hnMentions(md).map((m) => `L${m.line} ${m.text}`).join('; ')}`);
+    md = replaceHnMentions(md);
+  }
 
   const final = check(md, platform).filter((p) => !p.includes('本文が短すぎる'));
   if (final.length) throw new Error(`Article still has formatting problems:\n- ${final.join('\n- ')}`);
 
-  const title = String(out.meta.title || story.title).replace(/\s+/g, ' ').trim().slice(0, platform === 'zenn' ? 70 : 255);
+  const title = replaceHnMentions(String(out.meta.title || story.title)).replace(/\s+/g, ' ').trim().slice(0, platform === 'zenn' ? 70 : 255);
   const tags = platform === 'zenn' ? normalizeZennTopics(out.meta.topics || out.meta.tags) : normalizeTags(out.meta.tags);
   return { title, body: md, tags, emoji: normalizeEmoji(out.meta.emoji), pendingEyecatch, eyecatchImage };
 }
