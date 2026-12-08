@@ -84,7 +84,10 @@ Actions → setup → Run workflow を実行すると、次の処理が走りま
 |---|---|---|
 | `MAX_POSTS_PER_DAY` | `5` | 1 日の最大投稿数（JST） |
 | `MIN_SCORE` | `300` | 投稿する最低スコア。HN で 300 points を超えるのは 1 日 15 件ほど |
-| `PREDICTION_WEIGHT` | `0.25` | 予測 points に掛ける重み。予測は外れが多いので、基本は実際の points で判断します |
+| `PREDICTION_WEIGHT` | `1` | 選定で予測 points に掛ける重み |
+| `PREDICTION_CALIBRATION` | `0.25` | モデルの予測は約 4 倍高めに出るので、保存前に掛ける係数 |
+| `DOMAIN_PRIOR_WEIGHT` | `1` | サイトとタイトルの傾向（`data/domain-prior.json`、毎週更新）で予測を補正する強さ。0 で補正なし |
+| `BOOST_DOMAINS` / `BOOST_FACTOR` | AI 大手のドメイン / `2` | 予測を何倍にするドメインの一覧（カンマ区切り）と倍率 |
 | `ACTIVE_HOURS` | `7-24` | 投稿してよい時間帯（JST）。時間外に重要な記事が出たら、開始時刻に投稿します |
 | `EARLY_COMMENTS` | `40` | 投稿から `EARLY_MAX_AGE_H`（3）時間以内にこのコメント数に達したら、points が少なくても重要とみなします |
 | `EARLY_POINTS` | `150` | 同じく、この points に達したら重要とみなします |
@@ -97,7 +100,7 @@ Actions → setup → Run workflow を実行すると、次の処理が走りま
 | `EYECATCH_WAIT_MIN` | `5` | 記事完成後にアイキャッチを待つ時間（分） |
 | `GENERATE_EYECATCH` | `true` | `false` でアイキャッチを生成しない |
 | `PLATFORMS` | `qiita,zenn,note` | 投稿先（例: `qiita,note`） |
-| `ZENN_MAX_POSTS_PER_DAY` | `5` | Zenn の 1 日の最大投稿数（JST） |
+| `ZENN_MAX_POSTS_PER_DAY` | `2` | Zenn の直近 24 時間の最大投稿数（Zenn 自体の上限がおよそ 24 時間で 2 件のため） |
 | `ZENN_BRANCH` | `main` | Zenn Connect のデプロイ対象ブランチ |
 | `ZENN_USERNAME` | （空） | ログやサマリーに Zenn 記事の URL を出すためのユーザー名 |
 | `ZENN_PUBLISHED` | `true` | `false` にすると下書きとして push |

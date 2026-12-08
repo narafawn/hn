@@ -67,14 +67,48 @@ export async function publishZenn(storyId, article) {
   };
 }
 
-/** Is the story's article already on the Zenn branch, and how many were added since `since` (unix s)? */
+/** Make sure origin/<branch> history covers the last days (Actions checks out a depth-1 clone). */
+function fetchHistory(branch) {
+  if (git('rev-parse', '--is-shallow-repository') === 'true') git('fetch', '--unshallow', 'origin', branch);
+  else git('fetch', 'origin', branch);
+}
+
+/** Is the story's article already on the Zenn branch, and how many were pushed since `since` (unix s)? */
 export function zennPosted(storyId, since) {
   const branch = config.zennBranch;
-  git('fetch', 'origin', branch);
+  fetchHistory(branch);
   const file = `articles/${zennSlug(storyId)}.md`;
   let exists = true;
   try { git('cat-file', '-e', `origin/${branch}:${file}`); } catch { exists = false; }
-  const added = git('log', `origin/${branch}`, `--since=@${since}`, '--diff-filter=A', '--name-only', '--format=', '--', 'articles/')
-    .split('\n').filter((f) => /^articles\/hn-item-\d+\.md$/.test(f.trim()));
-  return { exists, file, today: new Set(added).size };
+  // Count our own "Add Zenn article" commits (a file-based count breaks on shallow clones).
+  const subjects = git('log', `origin/${branch}`, `--since=@${since}`, '--format=%s').split('\n');
+  return { exists, file, today: subjects.filter((l) => l.startsWith('Add Zenn article:')).length };
+}
+
+/** Is the article live on Zenn? (Zenn API: 200 when published) */
+export async function zennLive(slug) {
+  const res = await fetch(`https://zenn.dev/api/articles/${slug}`).catch(() => null);
+  if (!res?.ok) return null;
+  const a = (await res.json()).article || {};
+  return a.path ? `https://zenn.dev${a.path}` : `https://zenn.dev/${a.user?.username || config.zennUsername}/articles/${slug}`;
+}
+
+/** Zenn retries articles it held back (rate limit) only on the next push: push an empty commit. */
+export async function zennRetryPush(slugs) {
+  const branch = config.zennBranch;
+  git('config', 'user.name', 'github-actions[bot]');
+  git('config', 'user.email', '41898282+github-actions[bot]@users.noreply.github.com');
+  git('fetch', 'origin', branch);
+  git('checkout', '-B', branch, `origin/${branch}`);
+  git('commit', '--allow-empty', '-m', `Retry Zenn articles held back by the rate limit\n\n${slugs.join('\n')}`);
+  for (let i = 0; ; i++) {
+    try {
+      git('push', 'origin', `HEAD:${branch}`);
+      return;
+    } catch (e) {
+      if (i >= 3) throw e;
+      await sleep(2000 * 2 ** i);
+      git('pull', '--rebase', 'origin', branch);
+    }
+  }
 }

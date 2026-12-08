@@ -12,11 +12,12 @@ import { predict } from './predict.js';
 import { eyecatchLine, generateArticle, startEyecatch } from './article.js';
 import { getImageBatch } from './gemini.js';
 import { postItem, prependToItem } from './qiita.js';
-import { publishZenn } from './zenn.js';
+import { publishZenn, zennLive, zennRetryPush, zennSlug } from './zenn.js';
 import { publishNote } from './note.js';
 import { autofix, lint, renderCheck } from './lint.js';
 import { guardPost } from './guard.js';
 import { scoreOf } from './score.js';
+import { adjustPrediction } from './prior.js';
 import { generateVideo } from './video.js';
 import { setThumbnail, uploadVideo, videoStatus } from './youtube.js';
 
@@ -87,17 +88,21 @@ async function crawlSteps(stats) {
         stats.predict_failed++;
         return; // retried next run
       }
-      await sql(`INSERT OR IGNORE INTO items (id, title, url, by, hn_time, predicted, front_prob, probs, model, points, points_at, status, created_at)
-                 VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-        [s.id, s.title, s.url || null, s.by, s.time, Math.round(p.predicted * 10) / 10, p.front, p.probs ? JSON.stringify(p.probs) : null, p.model, s.score ?? 1, t, 'new', t]);
+      const adjusted = adjustPrediction(p.predicted, s);
+      await sql(`INSERT OR IGNORE INTO items (id, title, url, by, hn_time, predicted, predicted_raw, front_prob, probs, model, points, points_at, status, created_at)
+                 VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+        [s.id, s.title, s.url || null, s.by, s.time, Math.round(adjusted * 10) / 10, Math.round(p.predicted * 10) / 10, p.front, p.probs ? JSON.stringify(p.probs) : null, p.model, s.score ?? 1, t, 'new', t]);
       stats.predicted++;
       if (p.model === config.fallbackModel) stats.fallback_used++;
-      console.log(`predicted ${s.id} ${Math.round(p.predicted)}pt front=${(p.front * 100).toFixed(0)}% "${s.title}"`);
+      console.log(`predicted ${s.id} ${Math.round(adjusted)}pt (model ${Math.round(p.predicted)}) front=${(p.front * 100).toFixed(0)}% "${s.title}"`);
     });
   }
 
   // 3. record the points ~24h after submission, to measure prediction accuracy
   await recordFinalPoints().catch((e) => console.warn(`final points: ${e.message}`));
+
+  // 4a. Zenn articles held back by Zenn's rate limit: record them once live, retry once a day
+  if (config.platforms.includes('zenn') && new Date().getUTCMinutes() % 10 === 3) await zennMaintenance().catch((e) => console.warn(`zenn: ${e.message}`));
 
   // 4. attach eyecatch images whose batch finished after the article was posted
   await attachPendingEyecatches().catch((e) => console.warn(`eyecatch attach: ${e.message}`));
@@ -109,6 +114,25 @@ async function crawlSteps(stats) {
   output('publish_id', picked?.id || '');
   output('platform', picked?.platform || '');
   output('video_id', video?.id || '');
+}
+
+async function zennMaintenance() {
+  const pending = await sql(`SELECT id FROM items WHERE ${ZENN_PENDING}`);
+  if (!pending.length) return;
+  const still = [];
+  for (const r of pending) {
+    const url = await zennLive(zennSlug(r.id));
+    if (url) {
+      await sql('UPDATE items SET post_url=?, error=NULL WHERE id=?', [url, r.id]);
+      console.log(`zenn: ${r.id} is live: ${url}`);
+    } else still.push(r.id);
+  }
+  if (!still.length) return;
+  const [m] = await sql("SELECT value FROM meta WHERE key='zenn_retry'");
+  if (m && now() - Number(m.value) < 24 * 3600) return;
+  await zennRetryPush(still.map((id) => `articles/${zennSlug(id)}.md`));
+  await sql("INSERT INTO meta (key, value, updated_at) VALUES ('zenn_retry', ?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at", [String(now()), now()]);
+  console.log(`zenn: pushed an empty commit so Zenn retries ${still.length} held-back article(s)`);
 }
 
 async function recordFinalPoints() {
@@ -142,10 +166,16 @@ function urlKey(url) {
 }
 
 /** Platforms that may publish now (daily limit, gap since the last post), fewest posts today first. */
+const ZENN_PENDING = "platform='zenn' AND status='posted' AND error LIKE '%not on Zenn%'";
+
 async function openPlatforms(dayStart) {
+  // Zenn counts a rolling 24h window (its own rate limit); the others count the JST day.
   const counts = await sql(`SELECT COALESCE(platform,'qiita') AS p, COUNT(*) AS n FROM items
-                            WHERE (status='posted' AND posted_at >= ?) OR status='generating' GROUP BY 1`, [dayStart]);
+                            WHERE (status='posted' AND posted_at >= CASE WHEN platform='zenn' THEN ? ELSE ? END) OR status='generating' GROUP BY 1`,
+  [now() - 24 * 3600, dayStart]);
   const count = Object.fromEntries(counts.map((r) => [r.p, r.n]));
+  const [{ n: zennPending } = { n: 0 }] = await sql(`SELECT COUNT(*) AS n FROM items WHERE ${ZENN_PENDING}`);
+  const blocks = Object.fromEntries((await sql("SELECT key, value FROM meta WHERE key LIKE 'block:%'")).map((r) => [r.key.slice(6), Number(r.value)]));
   const lastRows = await sql("SELECT COALESCE(platform,'qiita') AS p, MAX(posted_at) AS t FROM items WHERE status='posted' GROUP BY 1");
   const last = Object.fromEntries(lastRows.map((r) => [r.p, r.t || 0]));
   const res = [];
@@ -155,6 +185,8 @@ async function openPlatforms(dayStart) {
     const n = count[platform] || 0;
     if (n >= lim.max) continue;
     if (now() - (last[platform] || 0) < config.minPostGapMin * 60) continue;
+    if ((blocks[platform] || 0) > now()) continue; // the platform's own check said "limit reached"
+    if (platform === 'zenn' && zennPending) continue; // one article waiting for Zenn at a time
     res.push({ platform, n });
   }
   console.log(`platforms open: ${res.map((r) => `${r.platform}(${r.n} today)`).join(' ') || 'none (daily limit or gap)'}`);
@@ -330,14 +362,19 @@ async function publish(id, platform = 'qiita') {
     const noRetry = e.noteDraft || posting || e.guard;
     const msg = String(e.message).slice(0, 2000);
     if (e.guard && !e.duplicate) {
-      // Daily limit on the platform itself: give the story back, untouched, for another day/platform.
+      // Limit reached on the platform itself: give the story back, and stop choosing this platform
+      // for a while (otherwise the same story is picked again every minute).
       await sql("UPDATE items SET status='new', platform=NULL, attempts=MAX(attempts-1,0), error=? WHERE id=?", [msg, id]).catch(() => {});
+      const until = platform === 'zenn' ? now() + 3 * 3600 : jstDayStart() + 86400;
+      await sql("INSERT INTO meta (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at",
+        [`block:${platform}`, String(until), now()]).catch(() => {});
     } else if (e.duplicate) {
       await sql("UPDATE items SET status='posted', error=?, attempts=99 WHERE id=?", [msg, id]).catch(() => {});
     } else {
       await sql(`UPDATE items SET status='failed', error=?${noRetry ? ', attempts=99' : ''}${e.noteDraft ? ', post_url=?' : ''} WHERE id=?`,
         e.noteDraft ? [msg, e.noteDraft.url, id] : [msg, id]).catch(() => {});
     }
+    if (e.guard) return console.warn(`::warning::not posted: ${msg}`); // a safety stop, not a failure
     throw e;
   }
 }

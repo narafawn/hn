@@ -17,5 +17,6 @@ test('early momentum makes a young story important', () => {
 });
 
 test('predictions alone rarely pass', () => {
-  assert.ok(scoreOf({ points: 2, comments: 0, ageH: 0.2, predicted: 600 }) < config.minScore);
+  // predicted is already calibrated (x0.25): a typical strong prediction is ~150
+  assert.ok(scoreOf({ points: 2, comments: 0, ageH: 0.2, predicted: 150 }) < config.minScore);
 });

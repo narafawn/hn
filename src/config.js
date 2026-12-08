@@ -69,7 +69,14 @@ export const config = {
   minScore: num(env.MIN_SCORE, 300),
   // The prediction alone is weak (Decision 1 over-predicts ~4x and even its top predictions have a
   // median of ~5 real points), so it only counts at this weight; real points decide.
-  predictionWeight: num(env.PREDICTION_WEIGHT, 0.25),
+  predictionWeight: num(env.PREDICTION_WEIGHT, 1),
+  // The model over-predicts ~4x: stored predictions are scaled, then adjusted by what the site and
+  // the title usually get (data/domain-prior.json, rebuilt weekly).
+  predictionCalibration: num(env.PREDICTION_CALIBRATION, 0.25),
+  domainPriorWeight: num(env.DOMAIN_PRIOR_WEIGHT, 1),
+  boostDomains: (env.BOOST_DOMAINS || 'anthropic.com,openai.com,deepmind.google,deepmind.com,blog.google,research.google,ai.google.dev,blog.cloudflare.com,nvidianews.nvidia.com,ai.meta.com,mistral.ai,x.ai')
+    .split(',').map((s) => s.trim().toLowerCase()).filter(Boolean),
+  boostFactor: num(env.BOOST_FACTOR, 2),
   // Publish immediately (outside slots) when actual points reach this value.
   maxAttempts: num(env.MAX_ATTEMPTS, 2),
   // Minimum minutes between two posts on the same platform (also stops a burst of catch-up posts
@@ -92,7 +99,8 @@ export const config = {
   // note is only used when its session cookie is configured.
   platforms: (env.PLATFORMS || 'qiita,zenn,note').split(',').map((p) => p.trim())
     .filter((p) => p && (p !== 'note' || env.NOTE_SESSION_V5)),
-  zennMaxPostsPerDay: num(env.ZENN_MAX_POSTS_PER_DAY, 5),
+  // Zenn publishes only ~2 new articles per rolling 24h on a new account; the rest wait for a later push.
+  zennMaxPostsPerDay: num(env.ZENN_MAX_POSTS_PER_DAY, 2),
   // Zenn slots are offset from Qiita's so both get fresh stories.
   zennBranch: env.ZENN_BRANCH || 'main', // the branch Zenn Connect deploys from
   zennType: env.ZENN_TYPE || 'tech',

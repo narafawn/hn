@@ -33,7 +33,7 @@ export async function guardPost(platform, storyId) {
     // Only the articles of this pipeline (they link to an HN thread) count; the user's own do not.
     today = items.filter((i) => Date.parse(i.created_at) >= dayStart && /news\.ycombinator\.com\/item\?id=\d+/.test(i.body || '')).length;
   } else if (platform === 'zenn') {
-    const z = zennPosted(storyId, dayStart / 1000);
+    const z = zennPosted(storyId, Math.floor(Date.now() / 1000) - 24 * 3600); // Zenn's limit is per rolling 24h
     if (z.exists) throw new GuardError(`already on Zenn: ${z.file}`, { duplicate: true });
     today = z.today;
   } else if (platform === 'note') {
@@ -49,6 +49,6 @@ export async function guardPost(platform, storyId) {
   } else {
     throw new GuardError(`unknown platform ${platform}`);
   }
-  if (today >= max) throw new GuardError(`${platform}: ${today} article(s) already posted today (limit ${max})`);
+  if (today >= max) throw new GuardError(`${platform}: ${today} article(s) already posted ${platform === 'zenn' ? 'in the last 24h' : 'today'} (limit ${max})`);
   console.log(`guard ok: ${platform} has ${today}/${max} today, story ${storyId} not posted yet`);
 }

@@ -24,6 +24,10 @@ env:
   MAX_POSTS_PER_DAY: ${{ vars.MAX_POSTS_PER_DAY }}
   MIN_SCORE: ${{ vars.MIN_SCORE }}
   PREDICTION_WEIGHT: ${{ vars.PREDICTION_WEIGHT }}
+  PREDICTION_CALIBRATION: ${{ vars.PREDICTION_CALIBRATION }}
+  DOMAIN_PRIOR_WEIGHT: ${{ vars.DOMAIN_PRIOR_WEIGHT }}
+  BOOST_DOMAINS: ${{ vars.BOOST_DOMAINS }}
+  BOOST_FACTOR: ${{ vars.BOOST_FACTOR }}
   MIN_POST_GAP_MIN: ${{ vars.MIN_POST_GAP_MIN }}
   ACTIVE_HOURS: ${{ vars.ACTIVE_HOURS }}
   EARLY_MAX_AGE_H: ${{ vars.EARLY_MAX_AGE_H }}
@@ -55,6 +59,8 @@ jobs:
   crawl:
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    permissions:
+      contents: write # once a day: an empty commit so Zenn retries articles held back by its rate limit
     concurrency:
       group: crawl
       cancel-in-progress: false
