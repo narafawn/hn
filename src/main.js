@@ -193,6 +193,12 @@ async function openPlatforms(dayStart) {
   return res.sort((x, y) => x.n - y.n);
 }
 
+const AGENT_PAUSE_MIN = 30;
+async function blockAgent() {
+  await sql("INSERT INTO meta (key, value, updated_at) VALUES ('block:agent', ?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at",
+    [String(now() + AGENT_PAUSE_MIN * 60), now()]).catch(() => {});
+}
+
 async function select() {
   const t = now();
   // Recover items stuck in "generating" (cancelled jobs etc.)
@@ -204,6 +210,8 @@ async function select() {
   if (hour < from || hour >= to) return console.log(`outside posting hours ${from}-${to} JST`), {};
 
   const scored = await candidates(t);
+  const [agentBlock] = await sql("SELECT value FROM meta WHERE key='block:agent'");
+  if (Number(agentBlock?.value || 0) > t) return console.log(`agent service failing; no new article/video until ${new Date(Number(agentBlock.value) * 1000).toISOString()}`), {};
   const article = await pickArticle(scored, t);
   const video = config.youtubeOauth ? await pickVideo(scored, t).catch((e) => (console.warn(`video selection: ${e.message}`), null)) : null;
   return { article, video };
@@ -361,6 +369,12 @@ async function publish(id, platform = 'qiita') {
     // Also when the post may already be online (posting) or the guard found a duplicate / the limit.
     const noRetry = e.noteDraft || posting || e.guard;
     const msg = String(e.message).slice(0, 2000);
+    if (e.agentDown && !posting) {
+      // The agent service is down: give the story back and pause article/video jobs for a while.
+      await sql("UPDATE items SET status='new', platform=NULL, attempts=MAX(attempts-1,0), error=? WHERE id=?", [msg, id]).catch(() => {});
+      await blockAgent();
+      return console.warn(`::warning::not posted, agent service unavailable (paused ${AGENT_PAUSE_MIN} min): ${msg}`);
+    }
     if (e.guard && !e.duplicate) {
       // Limit reached on the platform itself: give the story back, and stop choosing this platform
       // for a while (otherwise the same story is picked again every minute).
@@ -414,6 +428,11 @@ async function publishVideo(id) {
     }
   } catch (e) {
     const msg = String(e.message).slice(0, 2000);
+    if (e.agentDown && !posting) {
+      await sql('DELETE FROM videos WHERE id=? AND status=?', [id, 'generating']).catch(() => {});
+      await blockAgent();
+      return console.warn(`::warning::no video, agent service unavailable (paused ${AGENT_PAUSE_MIN} min): ${msg}`);
+    }
     if (e.guard && !e.duplicate) await sql('DELETE FROM videos WHERE id=? AND status=?', [id, 'generating']).catch(() => {}); // limit: try another day
     else await sql(`UPDATE videos SET status=?, error=? WHERE id=?`, [e.duplicate ? 'posted' : 'failed', posting ? `${msg} (may be uploaded anyway; not retried)` : msg, id]).catch(() => {});
     throw e;

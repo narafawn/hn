@@ -156,9 +156,21 @@ export async function runAgent(text, { environmentId, previousId, timeoutMin = c
       throw new Error(`Agent interaction ${it.id} timed out`);
     }
     await sleep(10_000);
-    it = (await call(`/interactions/${it.id}`, null, { method: 'GET', keys })).body;
+    try {
+      it = (await call(`/interactions/${it.id}`, null, { method: 'GET', keys })).body;
+    } catch (err) {
+      if (/HTTP 5\d\d|deadline/i.test(err.message)) err.agentDown = true; // the service keeps failing (retried already)
+      throw err;
+    }
   }
   console.log(`agent interaction ${it.id}: ${it.status}, tokens=${it.usage?.total_tokens ?? '?'}`);
+  if (it.status === 'cancelled' || (it.status === 'failed' && !(it.steps || []).length)) {
+    // Not cancelled by us (that path throws above) and nothing done: the agent service itself is
+    // failing (seen as "deadline_exceeded" after ~3 min for every request). Retrying now is useless.
+    const e = new Error(`Agent service unavailable: interaction ${it.id} ${it.status} without doing anything ${JSON.stringify(it.error || '').slice(0, 300)}`);
+    e.agentDown = true;
+    throw e;
+  }
   if (it.status === 'failed') throw new Error(`Agent failed: ${JSON.stringify(it.error || it).slice(0, 1000)}`);
   const envId = it.environment_id || it.environment?.id || environmentId;
   if (envId) pinned.set(envId, key);
