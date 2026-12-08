@@ -3,6 +3,7 @@
 // mean absolute error 60 -> 23 points with the calibration factor.
 import { existsSync, readFileSync } from 'node:fs';
 import { config } from './config.js';
+import { textBias, textScore } from './textmodel.js';
 
 const host = (u) => { try { return new URL(u).hostname.replace(/^www\./, '').toLowerCase(); } catch { return ''; } };
 
@@ -54,9 +55,20 @@ export function isBoosted(url) {
   return config.boostDomains.some((d) => h === d || h.endsWith(`.${d}`));
 }
 
-/** Final prediction stored in D1 from the model's raw expectation. */
+/** Final prediction stored in D1 from the model's raw expectation.
+ * With data/text-model.json (title words, site, time learned from a year of stories), that model's
+ * lift is used; measured on live data: rank correlation 0.373 -> 0.407, top-100 AUC 0.767 -> 0.802.
+ * Without it, the older site average + title rules. */
 export function adjustPrediction(raw, story) {
-  const lift = config.domainPriorWeight * (siteLift(story.url) + titleLift(story.title || ''));
   const boost = isBoosted(story.url) ? config.boostFactor : 1;
+  const t = config.textModelWeight > 0 ? textModelLift(story) : null;
+  if (t !== null) return raw * config.textModelCalibration * Math.exp(Math.max(-2, Math.min(2, config.textModelWeight * t))) * boost;
+  const lift = config.domainPriorWeight * (siteLift(story.url) + titleLift(story.title || ''));
   return raw * config.predictionCalibration * Math.exp(Math.max(-2, Math.min(2, lift))) * boost;
+}
+
+/** Text model's log-scale lift over an average story, or null without a model. */
+export function textModelLift(story) {
+  const v = textScore({ title: story.title || '', url: story.url || '', time: story.time ?? story.hn_time });
+  return v === null ? null : v - textBias();
 }

@@ -74,7 +74,9 @@ export const config = {
   // the title usually get (data/domain-prior.json, rebuilt weekly).
   predictionCalibration: num(env.PREDICTION_CALIBRATION, 0.25),
   domainPriorWeight: num(env.DOMAIN_PRIOR_WEIGHT, 1),
-  boostDomains: (env.BOOST_DOMAINS || 'anthropic.com,openai.com,deepmind.google,deepmind.com,blog.google,research.google,ai.google.dev,blog.cloudflare.com,nvidianews.nvidia.com,ai.meta.com,mistral.ai,x.ai')
+  textModelWeight: num(env.TEXT_MODEL_WEIGHT, 1), // 0 = use the older site average instead
+  textModelCalibration: num(env.TEXT_MODEL_CALIBRATION, 0.38),
+  boostDomains: (env.BOOST_DOMAINS || 'anthropic.com,openai.com,deepmind.google,blog.google,qwen.ai,mistral.ai,z.ai,kimi.com,deepseek.com,ai.meta.com,research.meta.ai,x.ai,apple.com,blog.cloudflare.com')
     .split(',').map((s) => s.trim().toLowerCase()).filter(Boolean),
   boostFactor: num(env.BOOST_FACTOR, 2),
   // Publish immediately (outside slots) when actual points reach this value.

@@ -85,9 +85,11 @@ Actions → setup → Run workflow を実行すると、次の処理が走りま
 | `MAX_POSTS_PER_DAY` | `5` | 1 日の最大投稿数（JST） |
 | `MIN_SCORE` | `300` | 投稿する最低スコア。HN で 300 points を超えるのは 1 日 15 件ほど |
 | `PREDICTION_WEIGHT` | `1` | 選定で予測 points に掛ける重み |
-| `PREDICTION_CALIBRATION` | `0.25` | モデルの予測は約 4 倍高めに出るので、保存前に掛ける係数 |
-| `DOMAIN_PRIOR_WEIGHT` | `1` | サイトとタイトルの傾向（`data/domain-prior.json`、毎週更新）で予測を補正する強さ。0 で補正なし |
-| `BOOST_DOMAINS` / `BOOST_FACTOR` | AI 大手のドメイン / `2` | 予測を何倍にするドメインの一覧（カンマ区切り）と倍率 |
+| `TEXT_MODEL_WEIGHT` | `1` | 1年分の投稿から学習したモデル（`data/text-model.json`：タイトルの単語・サイト・投稿時刻 → 点数）で Gemini の予測を補正する強さ。0 にすると下の旧方式 |
+| `TEXT_MODEL_CALIBRATION` | `0.38` | 上の補正をしたときに掛ける係数（予測の目盛りを旧方式と揃える） |
+| `PREDICTION_CALIBRATION` | `0.25` | 旧方式（`TEXT_MODEL_WEIGHT=0` かモデルがないとき）で掛ける係数 |
+| `DOMAIN_PRIOR_WEIGHT` | `1` | 旧方式：サイトとタイトルの傾向（`data/domain-prior.json`）で補正する強さ |
+| `BOOST_DOMAINS` / `BOOST_FACTOR` | 1年間の実績が高い AI 企業などのドメイン / `2` | 予測を何倍にするドメインの一覧（カンマ区切り）と倍率 |
 | `ACTIVE_HOURS` | `7-24` | 投稿してよい時間帯（JST）。時間外に重要な記事が出たら、開始時刻に投稿します |
 | `EARLY_COMMENTS` | `40` | 投稿から `EARLY_MAX_AGE_H`（3）時間以内にこのコメント数に達したら、points が少なくても重要とみなします |
 | `EARLY_POINTS` | `150` | 同じく、この points に達したら重要とみなします |
@@ -169,3 +171,15 @@ npm test
 - note には公式の投稿 API がありません。内部 API の仕様が変わると投稿が失敗することがあります。失敗した記事は下書きに残るので、エディタから手動で公開できます。
 - `_note_session_v5` は期限切れになることがあります（数週間〜数か月）。投稿が 401/403 で失敗するようになったら、ブラウザから新しい値をコピーして `NOTE_SESSION_V5` を更新してください。
 - 自動投稿が note の利用規約やガイドラインに沿うかは、各自で確認してください。
+
+## 予測モデルの作り直し
+
+`data/text-model.json` は1年分の投稿（約37万件）から作っています。話題の移り変わりに合わせて、数か月に1度作り直してください。
+
+```bash
+node eval/fetch-stories.mjs 365
+node eval/text-model.mjs
+```
+
+1つ目で `out/eval/stories-365d.json` を取得し（約5分）、2つ目で `data/text-model.json` を書き出します。commit して push すれば次の crawl から使われます。
+
