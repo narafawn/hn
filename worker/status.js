@@ -23,7 +23,7 @@ async function load(env, now) {
     const j = (now + 9 * H) * 1000;
     return Math.floor((j - (j % 86400000)) / 1000) - 9 * H;
   })();
-  const [runs, lastRuns, dispatch, itemStats, recent, articlePosts, today, accuracy, lastErrorRun, videos] = await Promise.all([
+  const [runs, lastRuns, dispatch, itemStats, recent, articlePosts, today, accuracy, lastErrorRun, videos, zenn24] = await Promise.all([
     q('SELECT started_at, ok, fetched, predicted, predict_failed, fallback_used, fetch_failed FROM runs WHERE started_at >= ? ORDER BY started_at', now - 24 * H),
     q('SELECT * FROM runs ORDER BY started_at DESC LIMIT 60'),
     db.prepare("SELECT value, updated_at FROM meta WHERE key='dispatch'").first(),
@@ -35,6 +35,8 @@ async function load(env, now) {
     db.prepare('SELECT started_at, error FROM runs WHERE ok = 0 AND error IS NOT NULL ORDER BY started_at DESC LIMIT 1').first(),
     // The videos table exists once "setup" ran after the YouTube feature was added.
     q("SELECT id, title, status, 'youtube' AS platform, video_url AS post_url, posted_at, claimed_at AS points_at, error, privacy FROM videos ORDER BY COALESCE(posted_at, claimed_at) DESC LIMIT 15").catch(() => []),
+    // Zenn's limit is per rolling 24 hours, not per JST day.
+    db.prepare("SELECT COUNT(*) n FROM items WHERE platform='zenn' AND status='posted' AND posted_at >= ?").bind(now - 24 * H).first(),
   ]);
   const posts = [...articlePosts, ...videos].sort((a, b) => (b.posted_at || b.points_at || 0) - (a.posted_at || a.points_at || 0));
   const videosToday = videos.filter((v) => v.status === 'posted' && v.posted_at >= dayStart).length;
@@ -42,7 +44,7 @@ async function load(env, now) {
   try {
     dispatchInfo = dispatch ? { ...JSON.parse(dispatch.value), at: dispatch.updated_at } : null;
   } catch { /* ignore */ }
-  return { runs, lastRuns, dispatch: dispatchInfo, itemStats, recent, posts, today, accuracy, lastErrorRun, dayStart, videosToday };
+  return { runs, lastRuns, dispatch: dispatchInfo, itemStats, recent, posts, today, accuracy, lastErrorRun, dayStart, videosToday, zenn24: zenn24?.n || 0 };
 }
 
 async function githubRuns(env) {
@@ -209,7 +211,11 @@ function badge(s, text) {
   return `<span class="badge ${s}"><b aria-hidden="true">${STATUS[s].icon}</b>${esc(text ?? STATUS[s].label)}</span>`;
 }
 
-export async function statusPage(env, { maxPerDay = 5 } = {}) {
+export async function statusPage(env) {
+  const lim = (v, d) => (Number.isFinite(Number(v)) && v !== undefined && v !== '' ? Number(v) : d);
+  const maxPerDay = lim(env.MAX_POSTS_PER_DAY, 5);
+  const zennMax = lim(env.ZENN_MAX_POSTS_PER_DAY, 2);
+  const videoMax = lim(env.YOUTUBE_MAX_PER_DAY, 2);
   const now = Math.floor(Date.now() / 1000);
   const d = await load(env, now);
   const gh = await githubRuns(env).catch((e) => ({ error: e.message }));
@@ -246,8 +252,10 @@ export async function statusPage(env, { maxPerDay = 5 } = {}) {
     ['24時間の実行回数', fmt(runs24), '目安は 1,440 回（毎分）'],
     ['24時間でダウンロードした item', fmt(fetched24), `新着の詳細を取得した件数`],
     ['24時間で予測した item', fmt(predicted24), `失敗 ${fmt(d.runs.reduce((a, r) => a + (r.predict_failed || 0), 0))} 件`],
-    ...['qiita', 'zenn', 'note'].map((p) => [`今日の投稿（${PLATFORM_NAME[p]}）`, `${fmt(todayMap[p] || 0)} / ${maxPerDay}`, 'JST 0時リセット']),
-    ['今日の動画（YouTube）', `${fmt(d.videosToday || 0)} / 2`, 'もっとも重要な item だけ'],
+    ['今日の投稿（Qiita）', `${fmt(todayMap.qiita || 0)} / ${maxPerDay}`, 'JST 0時リセット'],
+    ['24時間の投稿（Zenn）', `${fmt(d.zenn24)} / ${zennMax}`, '直近24時間で数える（Zenn の公開上限）'],
+    ['今日の投稿（note）', `${fmt(todayMap.note || 0)} / ${maxPerDay}`, 'JST 0時リセット'],
+    ['今日の動画（YouTube）', `${fmt(d.videosToday || 0)} / ${videoMax}`, 'もっとも重要な item だけ'],
   ];
 
   const postRows = d.posts.map((p) => {
