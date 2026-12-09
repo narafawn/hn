@@ -3,7 +3,9 @@
 //  - GET /            -> status page (crawl / prediction / posting health)
 //  - GET /api/status  -> the same as JSON
 //  - GET /i/<key>     -> serves article images from KV (or R2)
-import { statusJson, statusPage } from './status.js';
+import { cached, statusJson, statusPage } from './status.js';
+
+const STATUS_TTL = 300; // seconds: one D1 read of the page per 5 minutes, however many tabs are open
 
 export default {
   async scheduled(event, env, ctx) {
@@ -17,7 +19,7 @@ export default {
     }
     if (url.pathname === '/' || url.pathname === '/status') {
       try {
-        return new Response(await statusPage(env), {
+        return new Response((await cached(env, 'cache:status-html', STATUS_TTL, async () => ({ html: await statusPage(env) }))).html, {
           headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'x-robots-tag': 'noindex' },
         });
       } catch (e) {
@@ -25,7 +27,7 @@ export default {
       }
     }
     if (url.pathname === '/api/status') {
-      return Response.json(await statusJson(env), { headers: { 'cache-control': 'no-store' } });
+      return Response.json(await cached(env, 'cache:status-json', STATUS_TTL, () => statusJson(env)), { headers: { 'cache-control': 'no-store' } });
     }
     return new Response('Not found', { status: 404 });
   },

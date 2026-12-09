@@ -16,6 +16,18 @@ const fmt = (n, d = 0) => (n === null || n === undefined || Number.isNaN(n) ? '-
 const PLATFORM_NAME = { qiita: 'Qiita', zenn: 'Zenn', note: 'note', youtube: 'YouTube' };
 
 // ------------------------------------------------------------------ data
+/** Read-through cache in KV (D1's free tier counts every row a query reads; this page is opened often). */
+export async function cached(env, key, ttl, compute) {
+  const kv = env.IMAGES_KV;
+  if (kv) {
+    const hit = await kv.get(key, 'json').catch(() => null);
+    if (hit) return hit;
+  }
+  const v = await compute();
+  if (kv) await kv.put(key, JSON.stringify(v), { expirationTtl: Math.max(60, ttl) }).catch(() => {});
+  return v;
+}
+
 async function load(env, now) {
   const db = env.DB;
   const q = (sql, ...p) => db.prepare(sql).bind(...p).all().then((r) => r.results);
@@ -27,12 +39,12 @@ async function load(env, now) {
     q('SELECT started_at, ok, fetched, predicted, predict_failed, fallback_used, fetch_failed FROM runs WHERE started_at >= ? ORDER BY started_at', now - 24 * H),
     q('SELECT * FROM runs ORDER BY started_at DESC LIMIT 60'),
     db.prepare("SELECT value, updated_at FROM meta WHERE key='dispatch'").first(),
-    q('SELECT status, COUNT(*) n FROM items WHERE created_at >= ? GROUP BY status', now - 24 * H),
+    q('SELECT status, COUNT(*) n FROM items INDEXED BY idx_items_created WHERE created_at >= ? GROUP BY status', now - 24 * H),
     q('SELECT id, title, url, hn_time, predicted, front_prob, points, final_points, status, platform, model FROM items WHERE status != ? ORDER BY hn_time DESC LIMIT 25', 'skipped'),
     // For a failed item the time shown is when it failed: points_at keeps moving with every points snapshot.
     q("SELECT id, title, status, platform, post_url, qiita_url, posted_at, CASE WHEN status='failed' THEN COALESCE(failed_at, points_at) ELSE points_at END AS points_at, error, attempts FROM items WHERE status IN ('posted','failed','generating') ORDER BY COALESCE(posted_at, CASE WHEN status='failed' THEN COALESCE(failed_at, points_at) ELSE points_at END) DESC LIMIT 30"),
     q("SELECT COALESCE(platform,'qiita') p, COUNT(*) n FROM items WHERE status='posted' AND posted_at >= ? GROUP BY 1", dayStart),
-    q('SELECT id, title, predicted, final_points, model FROM items WHERE final_points IS NOT NULL AND hn_time >= ? ORDER BY hn_time DESC LIMIT 3000', now - 14 * 86400),
+    cached(env, 'cache:accuracy', 3600, () => q('SELECT id, title, predicted, final_points, model FROM items WHERE final_points IS NOT NULL AND hn_time >= ? ORDER BY hn_time DESC LIMIT 3000', now - 14 * 86400)),
     db.prepare('SELECT started_at, error FROM runs WHERE ok = 0 AND error IS NOT NULL ORDER BY started_at DESC LIMIT 1').first(),
     // The videos table exists once "setup" ran after the YouTube feature was added.
     q("SELECT id, title, status, 'youtube' AS platform, video_url AS post_url, posted_at, claimed_at AS points_at, error, privacy FROM videos ORDER BY COALESCE(posted_at, claimed_at) DESC LIMIT 15").catch(() => []),
@@ -282,7 +294,7 @@ export async function statusPage(env) {
 
   return `<!DOCTYPE html>
 <html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<meta http-equiv="refresh" content="60"><title>hn-qiita ステータス</title>
+<meta http-equiv="refresh" content="300"><title>hn-qiita ステータス</title>
 <style>
 .viz-root{color-scheme:light;--surface-0:#f6f6f6;--surface-1:#ffffff;--border:#e3e3e3;--text-primary:#191919;--text-secondary:#666666;--grid:#ececec;
   --series-1:#257de0;--status-good:#0aac23;--status-warning:#fbb315;--status-critical:#dc3c3d;--unknown:#9c9c9c;--link:#1b64be}
@@ -319,7 +331,7 @@ pre{white-space:pre-wrap;word-break:break-all;font-size:12px;color:var(--text-se
 </style></head>
 <body><div class="viz-root"><main>
 <header style="display:flex;justify-content:space-between;align-items:flex-end;flex-wrap:wrap;gap:8px;margin-bottom:16px">
-  <div><h1>HN → Qiita / Zenn / note ステータス</h1><div class="sub">${jst(now)} JST 時点・60秒ごとに自動更新</div></div>
+  <div><h1>HN → Qiita / Zenn / note ステータス</h1><div class="sub">${jst(now)} JST 時点・5分ごとに更新</div></div>
   <div>${badge(overall, `全体: ${STATUS[overall].label}`)}</div>
 </header>
 

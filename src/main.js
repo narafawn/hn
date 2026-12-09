@@ -219,9 +219,11 @@ async function select() {
 
 /** Live-scored stories: the HN front page (rising now, whatever was predicted) + the best predictions. */
 async function candidates(t) {
+  // predicted >= 30 (a literal: it must match the partial index idx_items_hot) keeps this query to ~150 rows
+  // instead of every story of the window, every minute. A prediction needs >= minScore (300) to be chosen.
   const top = await topIds(config.watchTop).catch((e) => (console.warn(`topstories: ${e.message}`), []));
-  const predictedRows = await sql(`SELECT id FROM items WHERE status IN ('new','failed') AND attempts < ? AND hn_time >= ?
-                                   ORDER BY COALESCE(predicted,0) DESC LIMIT 30`, [config.maxAttempts, t - config.candidateWindowHours * 3600]);
+  const predictedRows = await sql(`SELECT id FROM items INDEXED BY idx_items_hot WHERE predicted >= 30 AND status IN ('new','failed') AND attempts < ? AND hn_time >= ?
+                                   ORDER BY predicted DESC LIMIT 30`, [config.maxAttempts, t - config.candidateWindowHours * 3600]);
   const ids = [...new Set([...top, ...predictedRows.map((r) => r.id)])];
   const rowsById = new Map();
   for (let i = 0; i < ids.length; i += 90) {

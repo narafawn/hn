@@ -63,3 +63,9 @@ CREATE TABLE IF NOT EXISTS videos (                  -- YouTube videos (independ
   error       TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_videos_posted ON videos(posted_at);
+
+-- D1's free tier counts rows read: indexes so the frequent queries read few rows.
+CREATE INDEX IF NOT EXISTS idx_items_hn_time ON items(hn_time);
+CREATE INDEX IF NOT EXISTS idx_items_created ON items(created_at);
+CREATE INDEX IF NOT EXISTS idx_items_hot ON items(hn_time) WHERE predicted >= 30;
+CREATE INDEX IF NOT EXISTS idx_runs_ok_started ON runs(ok, started_at);
