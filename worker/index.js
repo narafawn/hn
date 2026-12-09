@@ -54,6 +54,10 @@ async function image(request, env, key) {
 }
 
 async function dispatch(env) {
+  // Pause switch: KV key "pause:dispatch" (expires by itself). Value: a reason, shown in the log.
+  // e.g. while D1's daily free limit is used up, so the crawl doesn't fail every minute until the reset.
+  const pause = await env.IMAGES_KV?.get('pause:dispatch').catch(() => null);
+  if (pause) return console.log(`dispatch paused: ${pause}`);
   let result;
   // Tolerate a pasted token with surrounding whitespace, quotes or a "NAME=" prefix.
   const token = (env.GH_DISPATCH_TOKEN || '').trim().replace(/^GH_DISPATCH_TOKEN\s*=\s*/, '').replace(/^["']|["']$/g, '').trim();
