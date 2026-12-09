@@ -27,6 +27,7 @@ ALTER TABLE items ADD COLUMN post_url TEXT;
 ALTER TABLE items ADD COLUMN final_points INTEGER;   -- points ~24h after submission (prediction accuracy)
 ALTER TABLE items ADD COLUMN final_at INTEGER;
 ALTER TABLE items ADD COLUMN predicted_raw REAL;    -- the model's own expectation before src/prior.js
+ALTER TABLE items ADD COLUMN failed_at INTEGER;      -- when the last attempt failed (points_at keeps moving)
 CREATE TABLE IF NOT EXISTS runs (                    -- one row per crawl run (status page)
   id              INTEGER PRIMARY KEY AUTOINCREMENT,
   started_at      INTEGER NOT NULL,

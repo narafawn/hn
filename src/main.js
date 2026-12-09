@@ -202,7 +202,7 @@ async function blockAgent() {
 async function select() {
   const t = now();
   // Recover items stuck in "generating" (cancelled jobs etc.)
-  await sql("UPDATE items SET status='failed', attempts=99, error='stale generating (job died; not retried automatically to avoid a double post)' WHERE status='generating' AND points_at < ?", [t - 90 * 60]);
+  await sql("UPDATE items SET status='failed', attempts=99, failed_at=?, error='stale generating (job died; not retried automatically to avoid a double post)' WHERE status='generating' AND points_at < ?", [t, t - 90 * 60]);
   await sql("UPDATE videos SET status='failed', error='stale generating (job died; not retried automatically to avoid a double upload)' WHERE status='generating' AND claimed_at < ?", [t - (config.videoTimeoutMin + 60) * 60]).catch(() => {});
 
   const hour = jstHour();
@@ -385,7 +385,7 @@ async function publish(id, platform = 'qiita') {
     } else if (e.duplicate) {
       await sql("UPDATE items SET status='posted', error=?, attempts=99 WHERE id=?", [msg, id]).catch(() => {});
     } else {
-      await sql(`UPDATE items SET status='failed', error=?${noRetry ? ', attempts=99' : ''}${e.noteDraft ? ', post_url=?' : ''} WHERE id=?`,
+      await sql(`UPDATE items SET status='failed', failed_at=${now()}, error=?${noRetry ? ', attempts=99' : ''}${e.noteDraft ? ', post_url=?' : ''} WHERE id=?`,
         e.noteDraft ? [msg, e.noteDraft.url, id] : [msg, id]).catch(() => {});
     }
     if (e.guard) return console.warn(`::warning::not posted: ${msg}`); // a safety stop, not a failure

@@ -29,7 +29,8 @@ async function load(env, now) {
     db.prepare("SELECT value, updated_at FROM meta WHERE key='dispatch'").first(),
     q('SELECT status, COUNT(*) n FROM items WHERE created_at >= ? GROUP BY status', now - 24 * H),
     q('SELECT id, title, url, hn_time, predicted, front_prob, points, final_points, status, platform, model FROM items WHERE status != ? ORDER BY hn_time DESC LIMIT 25', 'skipped'),
-    q("SELECT id, title, status, platform, post_url, qiita_url, posted_at, points_at, error, attempts FROM items WHERE status IN ('posted','failed','generating') ORDER BY COALESCE(posted_at, points_at) DESC LIMIT 30"),
+    // For a failed item the time shown is when it failed: points_at keeps moving with every points snapshot.
+    q("SELECT id, title, status, platform, post_url, qiita_url, posted_at, CASE WHEN status='failed' THEN COALESCE(failed_at, points_at) ELSE points_at END AS points_at, error, attempts FROM items WHERE status IN ('posted','failed','generating') ORDER BY COALESCE(posted_at, CASE WHEN status='failed' THEN COALESCE(failed_at, points_at) ELSE points_at END) DESC LIMIT 30"),
     q("SELECT COALESCE(platform,'qiita') p, COUNT(*) n FROM items WHERE status='posted' AND posted_at >= ? GROUP BY 1", dayStart),
     q('SELECT id, title, predicted, final_points, model FROM items WHERE final_points IS NOT NULL AND hn_time >= ? ORDER BY hn_time DESC LIMIT 3000', now - 14 * 86400),
     db.prepare('SELECT started_at, error FROM runs WHERE ok = 0 AND error IS NOT NULL ORDER BY started_at DESC LIMIT 1').first(),
