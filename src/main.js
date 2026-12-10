@@ -10,7 +10,7 @@ import { setup, sql } from './cloudflare.js';
 import { item, newestIds, pool, topIds, user } from './hn.js';
 import { predict } from './predict.js';
 import { eyecatchLine, generateArticle, startEyecatch } from './article.js';
-import { getImageBatch } from './gemini.js';
+import { cleanupEnvironments, getImageBatch } from './gemini.js';
 import { postItem, prependToItem } from './qiita.js';
 import { publishZenn, zennLive, zennRetryPush, zennSlug } from './zenn.js';
 import { publishNote } from './note.js';
@@ -102,6 +102,7 @@ async function crawlSteps(stats) {
   await recordFinalPoints().catch((e) => console.warn(`final points: ${e.message}`));
 
   // 4a. Zenn articles held back by Zenn's rate limit: record them once live, retry once a day
+  await cleanupEnvironmentsOnce().catch((e) => console.warn(`environment cleanup: ${e.message.slice(0, 200)}`));
   if (config.platforms.includes('zenn') && new Date().getUTCMinutes() % 10 === 3) await zennMaintenance().catch((e) => console.warn(`zenn: ${e.message}`));
 
   // 4. attach eyecatch images whose batch finished after the article was posted
@@ -114,6 +115,22 @@ async function crawlSteps(stats) {
   output('publish_id', picked?.id || '');
   output('platform', picked?.platform || '');
   output('video_id', video?.id || '');
+}
+
+/**
+ * One-off (approved 2026-12-10): delete agent environments idle for 3 h+ on every key, to free the
+ * environment storage that leftover environments filled. Runs once; the meta key records that it ran.
+ * New environments are deleted right after use (src/article.js, src/video.js).
+ */
+async function cleanupEnvironmentsOnce() {
+  const KEY = 'once:cleanup-environments-2026-12-10';
+  const [done] = await sql('SELECT value FROM meta WHERE key=?', [KEY]);
+  if (done) return;
+  await sql('INSERT INTO meta (key, value, updated_at) VALUES (?, ?, ?)', [KEY, 'running', now()]); // claim first: runs once
+  const r = await cleanupEnvironments({ idleHours: 3 });
+  const msg = `deleted ${r.deleted} (${(r.bytes / 1e6).toFixed(0)} MB), kept ${r.kept}, failed ${r.failed}`;
+  console.log(`agent environments: ${msg}`);
+  await sql('UPDATE meta SET value=?, updated_at=? WHERE key=?', [msg, now(), KEY]);
 }
 
 async function zennMaintenance() {

@@ -212,6 +212,35 @@ export async function deleteEnvironment(environmentId) {
   }
 }
 
+/**
+ * Delete agent environments not used for `idleHours`, on every key (each key is its own project and
+ * storage quota). Catches environments left behind by jobs that died before deleteEnvironment ran.
+ * Returns { deleted, kept, bytes }.
+ */
+export async function cleanupEnvironments({ idleHours = 3 } = {}) {
+  const cutoff = Date.now() - idleHours * 3600_000;
+  const stats = { deleted: 0, kept: 0, bytes: 0, failed: 0 };
+  for (const key of config.geminiKeys) {
+    let token = '';
+    const old = [];
+    do {
+      const { res } = await send(`/environments?pageSize=100${token ? `&pageToken=${token}` : ''}`, { method: 'GET', keys: [key] });
+      if (!res.ok) { console.warn(`environments list: HTTP ${res.status}`); break; }
+      const page = await res.json();
+      for (const e of page.environments || []) {
+        const used = Date.parse(e.last_accessed || e.updated || e.created);
+        if (used < cutoff) old.push(e); else stats.kept++;
+      }
+      token = page.nextPageToken || '';
+    } while (token);
+    for (const e of old) {
+      const { res } = await send(`/environments/${e.id}`, { method: 'DELETE', keys: [key] });
+      if (res.ok || res.status === 404) { stats.deleted++; stats.bytes += Number(e.size_bytes || 0); } else stats.failed++;
+    }
+  }
+  return stats;
+}
+
 /** Download a file from an agent environment (path relative to the sandbox root, e.g. workspace/article.md). */
 export async function downloadEnvFile(environmentId, path) {
   const url = `${BASE}/environments/${environmentId}/files/${path.split('/').map(encodeURIComponent).join('/')}?alt=media`;
