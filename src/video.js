@@ -5,7 +5,7 @@ import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { config } from './config.js';
-import { downloadEnvFile, runAgent } from './gemini.js';
+import { deleteEnvironment, downloadEnvFile, runAgent } from './gemini.js';
 import { domainOf, hnUrl } from './hn.js';
 import { hnMentions, replaceHnMentions } from './lint.js';
 
@@ -88,7 +88,15 @@ async function fetchVideoOutputs(envId) {
 
 /** Run the agent until it produced a valid video. Returns { video, thumbnail, title, description, tags }. */
 export async function generateVideo(story, { format = config.youtubeFormat } = {}) {
-  let run = await runAgent(videoPrompt(story, format), { timeoutMin: config.videoTimeoutMin });
+  const first = await runAgent(videoPrompt(story, format), { timeoutMin: config.videoTimeoutMin });
+  try {
+    return await finishVideo(story, first, format);
+  } finally {
+    await deleteEnvironment(first.environmentId); // the video and thumbnail are in memory by now
+  }
+}
+
+async function finishVideo(story, run, format) {
   for (let round = 0; ; round++) {
     let out;
     let problems;

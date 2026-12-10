@@ -2,7 +2,7 @@
 import { createHash } from 'node:crypto';
 import { putImage } from './cloudflare.js';
 import { config, sleep } from './config.js';
-import { downloadEnvFile, getImageBatch, runAgent, submitImageBatch } from './gemini.js';
+import { deleteEnvironment, downloadEnvFile, getImageBatch, runAgent, submitImageBatch } from './gemini.js';
 import { domainOf, hnUrl } from './hn.js';
 import { autofix, hnMentions, lint, renderCheck, replaceHnMentions } from './lint.js';
 
@@ -238,6 +238,14 @@ export async function generateArticle(story, { extra = '', eyecatchBatch = null,
   const P = PLATFORM[platform];
   if (!P) throw new Error(`unknown platform ${platform}`);
   let run = await runAgent(articlePrompt(story, extra, platform));
+  try {
+    return await finishArticle(story, run, { eyecatchBatch, platform, P });
+  } finally {
+    await deleteEnvironment(run.environmentId); // all files are downloaded (or the run failed)
+  }
+}
+
+async function finishArticle(story, run, { eyecatchBatch, platform, P }) {
   let out;
   try {
     out = await fetchOutputs(run.environmentId);

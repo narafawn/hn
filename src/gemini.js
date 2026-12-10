@@ -144,7 +144,14 @@ export async function runAgent(text, { environmentId, previousId, timeoutMin = c
   if (previousId) body.previous_interaction_id = previousId;
   // A continuation must use the key that created the environment / previous interaction.
   const pin = pinned.get(previousId) || pinned.get(environmentId);
-  const created = await call('/interactions', body, { timeoutMs: 300_000, keys: pin ? [pin] : undefined });
+  let created;
+  try {
+    created = await call('/interactions', body, { timeoutMs: 300_000, keys: pin ? [pin] : undefined });
+  } catch (e) {
+    // Every key's project is out of environment storage (old environments pile up): retrying now is useless.
+    if (/storage quota|RESOURCE_EXHAUSTED/i.test(e.message)) e.agentDown = true;
+    throw e;
+  }
   const key = created.key;
   const keys = [key];
   let it = created.body;
@@ -185,6 +192,24 @@ export async function runAgent(text, { environmentId, previousId, timeoutMin = c
 function lastModelText(it) {
   const out = (it.steps || []).filter((s) => s.type === 'model_output').pop();
   return (out?.content || []).map((c) => c.text || '').join('');
+}
+
+/**
+ * Delete an agent environment once its files have been downloaded. Each one keeps the sandbox's files
+ * (often 100+ MB) and the project's environment storage is limited: when it is full, every new
+ * interaction fails with 429 "Project environment storage quota exceeded".
+ * Only environments this run created are deleted (the keys may be shared with other apps).
+ */
+export async function deleteEnvironment(environmentId) {
+  if (!environmentId) return;
+  const pin = pinned.get(environmentId);
+  try {
+    const { res } = await send(`/environments/${environmentId}`, { method: 'DELETE', keys: pin ? [pin] : undefined });
+    if (!res.ok && res.status !== 404) console.warn(`environment ${environmentId} not deleted: HTTP ${res.status} ${(await res.text()).slice(0, 200)}`);
+    else console.log(`environment ${environmentId} deleted`);
+  } catch (e) {
+    console.warn(`environment ${environmentId} not deleted: ${e.message.slice(0, 200)}`);
+  }
 }
 
 /** Download a file from an agent environment (path relative to the sandbox root, e.g. workspace/article.md). */
