@@ -171,11 +171,15 @@ export async function runAgent(text, { environmentId, previousId, timeoutMin = c
     }
   }
   console.log(`agent interaction ${it.id}: ${it.status}, tokens=${it.usage?.total_tokens ?? '?'}`);
-  if (it.status === 'cancelled' || (it.status === 'failed' && !(it.steps || []).length)) {
+  const didNothing = !(it.steps || []).length && !it.usage?.total_tokens && !it.output_text;
+  // Seen 2026-12-10: "completed" after ~3 min with no steps, no tokens and no files, for every request.
+  if (it.status === 'cancelled' || ((it.status === 'failed' || it.status === 'completed') && didNothing)) {
     // Not cancelled by us (that path throws above) and nothing done: the agent service itself is
     // failing (seen as "deadline_exceeded" after ~3 min for every request). Retrying now is useless.
-    const e = new Error(`Agent service unavailable: interaction ${it.id} ${it.status} without doing anything ${JSON.stringify(it.error || '').slice(0, 300)}`);
+    const e = new Error(`Agent service unavailable: interaction ${it.id} ${it.status} without doing anything (no steps, no tokens) ${JSON.stringify(it.error || '').slice(0, 300)}`);
     e.agentDown = true;
+    const created = it.environment_id || it.environment?.id;
+    if (!environmentId && created) { pinned.set(created, key); await deleteEnvironment(created); } // our own, empty
     throw e;
   }
   if (it.status === 'failed') throw new Error(`Agent failed: ${JSON.stringify(it.error || it).slice(0, 1000)}`);
