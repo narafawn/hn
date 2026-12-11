@@ -46,8 +46,8 @@ export function imagePrompt(plan, { ratio }) {
 Huge, ultra-bold Japanese headline text: "${plan.hook}" — exactly these characters, spelled correctly, heavy gothic font, thick white or black outline and drop shadow, covering about 40% of the frame, readable on a small phone screen.${sub}
 Main visual: ${plan.visual}. One clear focal subject, large and close-up, dramatic lighting, high contrast, slightly exaggerated emotion.
 Colors: ${plan.colors}. Saturated, punchy, clean background with depth; nothing small or cluttered.
-Layout: text on one side, subject on the other, rule of thirds, no overlap of text with the subject's face. Keep the bottom-right corner free (YouTube puts the video length there).
-Do not include: any other text, watermarks, real company logos or trademarks, real people, UI screenshots full of small text, the words "Hacker News" or "HN".`;
+Layout: text on one side, subject on the other, rule of thirds, no overlap of text with the subject's face. Leave the bottom-right corner as plain background.
+Do not include: any other text, timestamps, progress bars, play buttons or any video-player UI, watermarks, real company logos or trademarks, real people, UI screenshots full of small text, the words "Hacker News" or "HN".`;
 }
 
 /** Scale/crop to the exact size and encode as JPEG under 2 MB. Returns { bytes, mimeType }. */
