@@ -98,7 +98,7 @@ Actions → setup → Run workflow を実行すると、次の処理が走りま
 | `DRY_RUN` | `false` | `true` にすると Qiita に投稿せず、記事を Artifact に保存するだけ |
 | `QIITA_PRIVATE` | `false` | 限定共有で投稿 |
 | `R2_BUCKET_NAME` | （空） | R2 を使う場合のバケット名 |
-| `IMAGE_MODEL` | `gemini-3.1-flash-lite-image` | アイキャッチの画像モデル（Batch API で実行） |
+| `IMAGE_MODEL` | `gemini-3.1-flash-lite-image` | アイキャッチ（Batch API）と YouTube サムネイル（通常の generateContent）の画像モデル |
 | `EYECATCH_WAIT_MIN` | `5` | 記事完成後にアイキャッチを待つ時間（分） |
 | `GENERATE_EYECATCH` | `true` | `false` でアイキャッチを生成しない |
 | `PLATFORMS` | `qiita,zenn,note` | 投稿先（例: `qiita,note`） |
@@ -150,7 +150,8 @@ npm test
 
 もっとも重要な item（score 600 以上、HN の 1 日の上位 5 件ほど）だけを、1 日最大 2 件まで動画にします。記事（Qiita・Zenn・note）とは別枠なので、同じ item が記事と動画の両方になることがあります。
 
-- Antigravity Agent が自分のサンドボックスで、元記事と HN のコメントを調べて台本を書きます。ナレーションは Gemini TTS（`gemini-3.8-flash-tts`、声は `Kore`）で作り、スライドと字幕を ffmpeg で結合して MP4 とサムネイルを作ります。
+- Antigravity Agent が自分のサンドボックスで、元記事と HN のコメントを調べて台本を書きます。ナレーションは Gemini TTS（`gemini-3.8-flash-tts`、声は `Kore`）で作り、スライドと字幕を ffmpeg で結合して MP4 を作ります。
+- サムネイルは `IMAGE_MODEL` で描きます（`src/thumbnail.js`）。まず `FALLBACK_MODEL` が短いキャッチコピーと主役のビジュアルを企画し、画像モデルがクリックされやすいデザインで描き、ffmpeg で 1280x720 の JPEG（2MB 未満）にします。失敗したときはエージェントが作った thumbnail.png を使います。
 - できた動画は、Actions 上で ffprobe を使って解像度・長さ・音声トラックを確認します。問題があれば 1 回だけ Agent に直させます。
 - 誤投稿防止のため、アップロード前に YouTube のチャンネルで今日の本数と重複（説明文の HN リンク）を確認します。アップロードは自動ではリトライしません。
 - 動画は 1 本ずつ作り、4 時間以上あけます。投稿時間帯は記事と同じです。

@@ -8,6 +8,7 @@ import { config } from './config.js';
 import { deleteEnvironment, downloadEnvFile, runAgent } from './gemini.js';
 import { domainOf, hnUrl } from './hn.js';
 import { hnMentions, replaceHnMentions } from './lint.js';
+import { generateThumbnail } from './thumbnail.js';
 
 const FORMATS = {
   landscape: { w: 1920, h: 1080, min: 90, max: 300, label: '横長 16:9（1920x1080）、長さ 2〜4 分', thumb: '1280x720' },
@@ -86,14 +87,24 @@ async function fetchVideoOutputs(envId) {
   return { video, meta, thumbnail };
 }
 
-/** Run the agent until it produced a valid video. Returns { video, thumbnail, title, description, tags }. */
+/** Run the agent until it produced a valid video, then draw the thumbnail with the image model.
+ * Returns { video, thumbnail: { bytes, mimeType } | null, title, description, tags }. */
 export async function generateVideo(story, { format = config.youtubeFormat } = {}) {
   const first = await runAgent(videoPrompt(story, format), { timeoutMin: config.videoTimeoutMin });
+  let v;
   try {
-    return await finishVideo(story, first, format);
+    v = await finishVideo(story, first, format);
   } finally {
     await deleteEnvironment(first.environmentId); // the video and thumbnail are in memory by now
   }
+  try {
+    const t = await generateThumbnail(story, v.title, { format });
+    console.log(`thumbnail by ${config.imageModel}: ${JSON.stringify(t.plan)}`);
+    v.thumbnail = { bytes: t.bytes, mimeType: t.mimeType };
+  } catch (e) {
+    console.warn(`::warning::thumbnail generation failed, using the agent's: ${e.message.slice(0, 300)}`);
+  }
+  return v;
 }
 
 async function finishVideo(story, run, format) {
@@ -113,7 +124,7 @@ async function finishVideo(story, run, format) {
       let description = replaceHnMentions(out.meta.description || '');
       if (!description.includes(hnUrl(story.id))) description += `\n\n出典: ${story.url || ''}\n海外コミュニティでの議論: ${hnUrl(story.id)}`;
       const tags = (out.meta.tags || []).filter((t) => !hnMentions(t).length && !/^hackernews$/i.test(String(t).replace(/\s/g, '')));
-      return { video: out.video, thumbnail: out.thumbnail, title: replaceHnMentions(out.meta.title), description, tags };
+      return { video: out.video, thumbnail: out.thumbnail && { bytes: out.thumbnail, mimeType: 'image/png' }, title: replaceHnMentions(out.meta.title), description, tags };
     }
     if (round >= 1) throw new Error(`video check failed: ${problems.join('; ')}`);
     console.warn(`video problems, asking the agent to fix: ${problems.join('; ')}`);

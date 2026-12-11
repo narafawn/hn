@@ -423,7 +423,7 @@ async function publishVideo(id) {
     const v = await generateVideo(story);
     mkdirSync('out', { recursive: true });
     writeFileSync(`out/${id}-youtube.json`, JSON.stringify({ title: v.title, description: v.description, tags: v.tags }, null, 2));
-    if (v.thumbnail) writeFileSync(`out/${id}-thumbnail.png`, v.thumbnail);
+    if (v.thumbnail) writeFileSync(`out/${id}-thumbnail.${v.thumbnail.mimeType === 'image/jpeg' ? 'jpg' : 'png'}`, v.thumbnail.bytes);
     writeFileSync(`out/${id}-video.mp4`, v.video);
     if (config.dryRun) {
       console.log('DRY_RUN: not uploading');
@@ -436,7 +436,7 @@ async function publishVideo(id) {
     await recordPosted("UPDATE videos SET status='posted', video_id=?, video_url=?, privacy=?, posted_at=?, error=NULL WHERE id=?", [up.id, up.url, up.privacy, now(), id]);
     console.log(`uploaded to YouTube: ${up.url} (${up.privacy})`);
     summary(`YouTube: [${v.title}](${up.url})`);
-    if (v.thumbnail) await setThumbnail(up.id, v.thumbnail).catch((e) => console.warn(`thumbnail not set: ${e.message.slice(0, 300)}`));
+    if (v.thumbnail) await setThumbnail(up.id, v.thumbnail.bytes, v.thumbnail.mimeType).catch((e) => console.warn(`thumbnail not set: ${e.message.slice(0, 300)}`));
     // Uploads from an unverified API project are locked to private by YouTube.
     await new Promise((r) => setTimeout(r, 15_000));
     const st = await videoStatus(up.id).catch(() => null);

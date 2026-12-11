@@ -112,6 +112,15 @@ function imageFromResponse(response) {
   return data ? { bytes: Buffer.from(data.data, 'base64'), mimeType: data.mimeType || data.mime_type || 'image/png' } : null;
 }
 
+/** Generate one image right away (normal generateContent, full price). Returns { bytes, mimeType }. */
+export async function generateImage(prompt, { aspectRatio = '16:9', model = config.imageModel } = {}) {
+  need('imageKey');
+  const { body } = await call(`/models/${model}:generateContent`, imageRequest(prompt, aspectRatio), { keys: [config.imageKey], timeoutMs: 180_000 });
+  const image = imageFromResponse(body);
+  if (!image) throw new Error(`no image in response: ${JSON.stringify(body).slice(0, 300)}`);
+  return image;
+}
+
 /**
  * Check a batch. Returns { state: 'pending' } | { state: 'done', image } | { state: 'failed', error }.
  */
