@@ -7,7 +7,8 @@ const bool = (v, d) => (v === undefined || v === '' ? d : /^(1|true|yes|on)$/i.t
 
 export const config = {
   // --- credentials -------------------------------------------------------
-  qiitaToken: env.QIITA_API_KEY,
+  // QIITA_API_KEY may hold several tokens separated by commas: each article goes to a random account.
+  qiitaTokens: [...new Set((env.QIITA_API_KEY || '').split(/[\s,]+/).filter(Boolean))],
   noteSession: env.NOTE_SESSION_V5, // _note_session_v5 cookie of note.com
   // FREE_GEMINI_API_KEY may hold several keys separated by commas: on a rate limit (429) or a
   // server error the next key is tried before waiting.

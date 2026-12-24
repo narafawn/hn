@@ -377,6 +377,7 @@ async function publish(id, platform = 'qiita') {
     } else {
       const posted = await postItem(article);
       url = posted.url;
+      console.log(`qiita account: ${posted.user?.id} (chosen from ${config.qiitaTokens.length} token(s))`);
       await recordPosted("UPDATE items SET status='posted', qiita_id=?, qiita_url=?, post_url=?, posted_at=?, error=NULL, eyecatch_batch=? WHERE id=?",
         [posted.id, posted.url, posted.url, now(), article.pendingEyecatch, id]);
       if (article.pendingEyecatch) console.log('eyecatch still generating; it will be added to the article by a later crawl run');

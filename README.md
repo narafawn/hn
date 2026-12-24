@@ -51,7 +51,7 @@ flowchart LR
 
 | Name | 値 |
 |---|---|
-| `QIITA_API_KEY` | Qiita のアクセストークン（`write_qiita` スコープ） |
+| `QIITA_API_KEY` | Qiita のアクセストークン（`read_qiita` と `write_qiita` スコープ）。`token1,token2` のようにカンマ区切りで複数アカウントを登録でき、記事ごとにランダムな 1 アカウントへ投稿します。1 日の上限（`MAX_POSTS_PER_DAY`）は全アカウントの合計で、重複チェックも全アカウントに対して行います。無効なトークンは飛ばします |
 | `FREE_GEMINI_API_KEY` | Gemini API キー（予測と Antigravity に使用）。`key1,key2,key3` のようにカンマ区切りで複数登録でき、レート制限（429）・サーバーエラー・無効なキーのときは次のキーで即リトライします。Antigravity の記事作成は、作成を始めたキーで最後まで続けます |
 | `GEMINI_KEY_FOR_IMAGE_GENERATION_ONLY` | 画像生成用の Gemini API キー |
 | `CLOUDFLARE_GLOBAL_API_KEY` | Cloudflare Global API Key |
